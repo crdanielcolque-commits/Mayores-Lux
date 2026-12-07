@@ -97,6 +97,18 @@ def limpiar_porcentaje(x):
 def limpiar_texto(x): return "" if pd.isna(x) else str(x).strip()
 def normalizar_rubro(x): return "" if pd.isna(x) else str(x).strip().replace(".0", "").replace(" ", "")
 
+def etiqueta_rubro(codigo, nombre):
+    """Etiqueta visible única: código Rub-SRub + descripción registrada en el mayor."""
+    codigo = limpiar_texto(codigo)
+    nombre = limpiar_texto(nombre)
+    if codigo and nombre: return f"{codigo} {nombre}"
+    return codigo or nombre or "Sin clasificar"
+
+def etiqueta_concepto_pnl(concepto, grupo, rubros):
+    """Agrega la codificación sin alterar el concepto interno usado por la lógica."""
+    codigos = " + ".join(rubros)
+    return f"{codigos} {concepto}" if codigos else concepto
+
 def fmt_money(x):
     try: x = float(x)
     except Exception: x = 0
@@ -120,7 +132,16 @@ def fmt_pct(x):
 def signo_factor_por_rubro(nombre_rubro): return -1 if SIGNO_RUBRO.get(limpiar_texto(nombre_rubro), "+") == "-" else 1
 
 def mapa_rubro_a_pnl():
-    return pd.DataFrame([{"Rubro_calc": r, "Concepto_PNL": concepto, "Grupo_PNL": grupo, "Logica_PNL": logica} for logica, concepto, rubros, grupo in PNL for r in rubros])
+    return pd.DataFrame([
+        {
+            "Rubro_calc": r,
+            "Concepto_PNL_base": concepto,
+            "Concepto_PNL": etiqueta_concepto_pnl(concepto, grupo, rubros),
+            "Grupo_PNL": grupo,
+            "Logica_PNL": logica,
+        }
+        for logica, concepto, rubros, grupo in PNL for r in rubros
+    ])
 
 # ---------- proveedor ----------
 def extraer_factura_texto(texto):
@@ -288,12 +309,16 @@ def cargar_datos():
     if "Cuenta:" not in df.columns and "Cuenta" in df.columns: df["Cuenta:"] = df["Cuenta"]
     df["Sucursal"] = df["Sucursal"].fillna("Sin sucursal").astype(str)
     df["Nombre del rubro"] = df["Nombre del rubro"].apply(limpiar_texto)
+    df["Rubro_etiqueta"] = [etiqueta_rubro(c, n) for c, n in zip(df["Rubro_calc"], df["Nombre del rubro"])]
     df["Signo_rubro"] = df["Nombre del rubro"].map(SIGNO_RUBRO).fillna("+")
     df["Factor_signo"] = df["Nombre del rubro"].apply(signo_factor_por_rubro)
     df["Parcial_Gestion"] = df["Parcial"] * df["Factor_signo"]
     for col in CENTROS_COSTO: df[f"{col}_Gestion"] = df[col] * df["Factor_signo"]
     df = df.merge(mapa_rubro_a_pnl(), on="Rubro_calc", how="left")
-    df["Grupo_PNL"] = df["Grupo_PNL"].fillna("Sin clasificar"); df["Concepto_PNL"] = df["Concepto_PNL"].fillna("Sin clasificar"); df["Logica_PNL"] = df["Logica_PNL"].fillna("sin lógica")
+    df["Grupo_PNL"] = df["Grupo_PNL"].fillna("Sin clasificar")
+    df["Concepto_PNL_base"] = df["Concepto_PNL_base"].fillna("Sin clasificar")
+    df["Concepto_PNL"] = df["Concepto_PNL"].fillna(df["Rubro_etiqueta"])
+    df["Logica_PNL"] = df["Logica_PNL"].fillna("sin lógica")
     registros = df[["Detalle", "des res", "Detalle 2"]].to_dict("records")
     df["Factura_detectada"] = [extraer_factura(r) for r in registros]
     proveedor_info = pd.DataFrame(
@@ -423,6 +448,7 @@ def construir_pnl_mensual_validado(df, meses, centros_sel):
         fila = {
             "Grupo": grupo,
             "Concepto": concepto,
+            "Concepto visible": f"{rubros} {concepto}" if rubros else concepto,
             "Rubros": rubros,
             "Lógica": logica,
             "Tipo": tipo,
@@ -738,7 +764,7 @@ def construir_pnl_mensual_validado(df, meses, centros_sel):
 
 def construir_pnl_porcentajes(pnl_df, meses):
     """Calcula cada línea como % de Ventas del mismo mes, igual que el modelo de validación."""
-    out = pnl_df[["Grupo", "Concepto", "Rubros", "Lógica", "Tipo"]].copy()
+    out = pnl_df[["Grupo", "Concepto", "Concepto visible", "Rubros", "Lógica", "Tipo"]].copy()
     for m in meses:
         ventas_rows = pnl_df[pnl_df["Concepto"] == "Ventas"]
         ventas = float(ventas_rows[m].iloc[0]) if not ventas_rows.empty else 0.0
@@ -820,21 +846,22 @@ def hipotesis_desvio(concepto, variacion, anterior, actual):
     return "Revisar importe, frecuencia, proveedor e imputación contable."
 
 def construir_matriz_direccion(base):
-    matriz = tabla_variaciones(base, ["Grupo_PNL", "Concepto_PNL"])
+    claves = ["Grupo_PNL", "Concepto_PNL", "Concepto_PNL_base"]
+    matriz = tabla_variaciones(base, claves)
     meses = sorted(base["Mes"].dropna().unique())
     if not meses: return matriz
     actual = meses[-1]
     historicos = meses[:-1]
     if historicos:
-        hist_mes = base[base["Mes"].isin(historicos)].groupby(["Grupo_PNL", "Concepto_PNL", "Mes"], as_index=False)["Importe_CC"].sum()
-        hist = hist_mes.groupby(["Grupo_PNL", "Concepto_PNL"])["Importe_CC"].mean().rename("Promedio histórico").reset_index()
-        matriz = matriz.merge(hist, on=["Grupo_PNL", "Concepto_PNL"], how="left")
+        hist_mes = base[base["Mes"].isin(historicos)].groupby(claves + ["Mes"], as_index=False)["Importe_CC"].sum()
+        hist = hist_mes.groupby(claves)["Importe_CC"].mean().rename("Promedio histórico").reset_index()
+        matriz = matriz.merge(hist, on=claves, how="left")
     else: matriz["Promedio histórico"] = np.nan
     matriz["Promedio histórico"] = matriz["Promedio histórico"].fillna(0)
     matriz["Desvío vs promedio"] = matriz["Mes actual"] - matriz["Promedio histórico"]
-    matriz["Controlabilidad"] = [controlabilidad_concepto(c, g) for c, g in zip(matriz["Concepto_PNL"], matriz["Grupo_PNL"])]
-    matriz["Hipótesis"] = [hipotesis_desvio(c, v, a, x) for c, v, a, x in zip(matriz["Concepto_PNL"], matriz["Variación $"], matriz["Mes anterior"], matriz["Mes actual"])]
-    matriz["Acción recomendada"] = [accion_recomendada(c, ctrl) for c, ctrl in zip(matriz["Concepto_PNL"], matriz["Controlabilidad"])]
+    matriz["Controlabilidad"] = [controlabilidad_concepto(c, g) for c, g in zip(matriz["Concepto_PNL_base"], matriz["Grupo_PNL"])]
+    matriz["Hipótesis"] = [hipotesis_desvio(c, v, a, x) for c, v, a, x in zip(matriz["Concepto_PNL_base"], matriz["Variación $"], matriz["Mes anterior"], matriz["Mes actual"])]
+    matriz["Acción recomendada"] = [accion_recomendada(c, ctrl) for c, ctrl in zip(matriz["Concepto_PNL_base"], matriz["Controlabilidad"])]
     matriz["Prioridad"] = np.select(
         [
             (matriz["Variación $"] > 0) & matriz["Severidad"].isin(["🔴 Crítico", "🟠 Alto"]) & matriz["Controlabilidad"].ne("Baja"),
@@ -1126,7 +1153,7 @@ with tab1:
         opciones = top["Concepto_PNL"].tolist() if not top.empty else sorted(base["Concepto_PNL"].unique())
         concepto = st.selectbox("Concepto para revisar", opciones)
         movs = base[base["Concepto_PNL"] == concepto].copy(); movs["Impacto_abs"] = movs["Importe_CC"].abs(); movs = movs.sort_values(["Mes", "Impacto_abs"], ascending=[False, False]); movs["Importe"] = movs["Importe_CC"].apply(fmt_money)
-        cols = ["Mes","Fecha","Sucursal","Proveedor_detectado","Factura_detectada","Nombre cuenta","Nombre del rubro","Detalle","des res","Detalle 2","Importe"]
+        cols = ["Mes","Fecha","Sucursal","Proveedor_detectado","Factura_detectada","Nombre cuenta","Rubro_etiqueta","Detalle","des res","Detalle 2","Importe"]
         st.dataframe(movs[[c for c in cols if c in movs.columns]].head(100), use_container_width=True, height=520)
 
 with tab2:
@@ -1215,11 +1242,11 @@ with tab3:
         ]
         negociables = ["Alquileres", "Honorarios profesionales", "Seguros", "Fuerza motriz, luz, agua y gas"]
 
-        matriz_base = tabla_variaciones(base_red, ["Grupo_PNL", "Concepto_PNL"])
+        matriz_base = tabla_variaciones(base_red, ["Grupo_PNL", "Concepto_PNL", "Concepto_PNL_base"])
         matriz_base["Controlabilidad"] = np.select(
             [
-                matriz_base["Concepto_PNL"].isin(reducibles_inmediatos),
-                matriz_base["Concepto_PNL"].isin(negociables),
+                matriz_base["Concepto_PNL_base"].isin(reducibles_inmediatos),
+                matriz_base["Concepto_PNL_base"].isin(negociables),
                 matriz_base["Grupo_PNL"].eq("Costos No Controlables")
             ],
             ["Alta", "Media / negociable", "Baja"],
@@ -1363,7 +1390,7 @@ with tab3:
         mov_red["Impacto_abs"] = mov_red["Importe_CC"].abs()
         mov_red = mov_red.sort_values("Impacto_abs", ascending=False)
         cols_red = [
-            "Mes", "Fecha", "Sucursal", "Cuenta:", "Nombre cuenta", "Nombre del rubro",
+            "Mes", "Fecha", "Sucursal", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta",
             "Concepto_PNL", "Proveedor_detectado", "Factura_detectada",
             "Detalle", "des res", "Detalle 2", "Importe"
         ]
@@ -1425,7 +1452,7 @@ with tab4:
 
         def clasificar_accionabilidad(row):
             proveedor = str(row.get("Proveedor_detectado", "")).upper()
-            concepto = str(row.get("Concepto_PNL", ""))
+            concepto = str(row.get("Concepto_PNL_base", ""))
             categoria = str(row.get("Categoria_proveedor", ""))
             if any(p in proveedor for p in proveedores_baja) or categoria in categorias_baja or concepto in conceptos_baja:
                 return "Baja"
@@ -1439,7 +1466,7 @@ with tab4:
 
         def accion_sugerida(row):
             acc = row.get("Accionabilidad", "")
-            concepto = str(row.get("Concepto_PNL", ""))
+            concepto = str(row.get("Concepto_PNL_base", ""))
             categoria = str(row.get("Categoria_proveedor", ""))
             if acc == "Alta":
                 if "Publicidad" in concepto:
@@ -1674,7 +1701,7 @@ with tab5:
         proveedores=sorted(base_p["Proveedor_detectado"].dropna().unique()); filtrados=[p for p in proveedores if busqueda.upper() in p.upper()] if busqueda else proveedores
         if filtrados:
             ps=st.selectbox("Proveedor",filtrados); mov=base_p[base_p["Proveedor_detectado"]==ps].copy(); mov["Impacto_abs"]=mov["Importe_CC"].abs(); mov=mov.sort_values("Impacto_abs",ascending=False); mov["Importe"]=mov["Importe_CC"].apply(fmt_money)
-            cols=["Mes","Fecha","Sucursal","Factura_detectada","Proveedor_detectado","Categoria_proveedor","Nombre del rubro","Concepto_PNL","Detalle","des res","Detalle 2","Importe"]
+            cols=["Mes","Fecha","Sucursal","Factura_detectada","Proveedor_detectado","Categoria_proveedor","Rubro_etiqueta","Concepto_PNL","Detalle","des res","Detalle 2","Importe"]
             st.dataframe(mov[[c for c in cols if c in mov.columns]].head(150), use_container_width=True, height=520)
 
 with tab6:
@@ -1749,7 +1776,8 @@ with tab7:
 
         st.markdown("### Estado de resultados — importes")
 
-        pnl_mostrar = pnl[["Grupo", "Concepto", "Rubros", "Lógica", "Tipo"] + meses_pnl + ["Acumulado"]].copy()
+        pnl_mostrar = pnl[["Grupo", "Concepto visible", "Lógica", "Tipo"] + meses_pnl + ["Acumulado"]].copy()
+        pnl_mostrar = pnl_mostrar.rename(columns={"Concepto visible": "Concepto"})
         for col in meses_pnl + ["Acumulado"]:
             pnl_mostrar[col] = pnl_mostrar[col].apply(fmt_money)
 
@@ -1762,7 +1790,7 @@ with tab7:
 
         st.markdown("### Estado de resultados — % sobre ventas")
         pnl_pct = construir_pnl_porcentajes(pnl, meses_pnl)
-        pnl_pct_mostrar = pnl_pct.copy()
+        pnl_pct_mostrar = pnl_pct.drop(columns=["Concepto", "Rubros"]).rename(columns={"Concepto visible": "Concepto"}).copy()
         for col in meses_pnl:
             pnl_pct_mostrar[col] = pnl_pct_mostrar[col].apply(fmt_pct)
 
@@ -1827,7 +1855,7 @@ with tab8:
     if base_cta.empty: st.info("No hay datos para los filtros seleccionados.")
     else:
         meses_ord=sorted(base_cta["Mes"].dropna().unique())
-        tabla=base_cta.pivot_table(index=["Cuenta:","Nombre cuenta","Rubro_calc","Nombre del rubro","Grupo_PNL"], columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0).reset_index()
+        tabla=base_cta.pivot_table(index=["Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL"], columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0).reset_index()
         if len(meses_ord)>=2:
             ant,act=meses_ord[-2],meses_ord[-1]; tabla["Mes anterior"]=tabla[ant]; tabla["Mes actual"]=tabla[act]; tabla["Evolución $"]=tabla["Mes actual"]-tabla["Mes anterior"]; tabla["Evolución %"]=np.where(tabla["Mes anterior"].abs()>0,tabla["Evolución $"]/tabla["Mes anterior"].abs(),np.nan)
         else:
@@ -1844,18 +1872,18 @@ with tab8:
         for m in meses_ord: mt[m]=mt[m].apply(fmt_money)
         for col in ["Mes anterior","Mes actual","Evolución $"]: mt[col]=mt[col].apply(fmt_money)
         mt["Evolución %"]=mt["Evolución %"].apply(fmt_pct)
-        st.dataframe(mt[["Cuenta:","Nombre cuenta","Rubro_calc","Nombre del rubro","Grupo_PNL"]+meses_ord+["Evolución $","Evolución %","Semáforo","Severidad","Motivo severidad","Tipo evento"]], use_container_width=True, height=560)
+        st.dataframe(mt[["Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL"]+meses_ord+["Evolución $","Evolución %","Semáforo","Severidad","Motivo severidad","Tipo evento"]], use_container_width=True, height=560)
         st.markdown("### Movimientos de la cuenta seleccionada")
         cuentas=(tabla["Cuenta:"].astype(str)+" - "+tabla["Nombre cuenta"].astype(str)).tolist(); cs=st.selectbox("Seleccioná una cuenta", cuentas, key="cuenta_movimientos"); cn=cs.split(" - ")[0]
         mov=base_cta[base_cta["Cuenta:"].astype(str)==cn].copy(); mov["Importe"]=mov["Importe_CC"].apply(fmt_money); mov["Impacto_abs"]=mov["Importe_CC"].abs(); mov=mov.sort_values("Impacto_abs",ascending=False)
-        cols=["Mes","Fecha","Sucursal","Cuenta:","Nombre cuenta","Rubro_calc","Nombre del rubro","Grupo_PNL","Concepto_PNL","Proveedor_detectado","Factura_detectada","Detalle","des res","Detalle 2","Importe"]
+        cols=["Mes","Fecha","Sucursal","Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL","Concepto_PNL","Proveedor_detectado","Factura_detectada","Detalle","des res","Detalle 2","Importe"]
         st.dataframe(mov[[c for c in cols if c in mov.columns]].head(150), use_container_width=True, height=520)
         st.download_button("⬇️ Descargar evolución por cuenta contable", data=tabla.to_csv(index=False).encode("utf-8-sig"), file_name=f"evolucion_cuentas_{label_centros(centros_cta)}.csv", mime="text/csv")
 
 with tab9:
     st.subheader("🧾 Control de signos")
-    control=df_filtrado.groupby(["Nombre del rubro","Signo_rubro"],as_index=False).agg(Parcial_original=("Parcial","sum"),Parcial_gestion=("Parcial_Gestion","sum")); control["Parcial original"]=control["Parcial_original"].apply(fmt_money); control["Parcial gestión"]=control["Parcial_gestion"].apply(fmt_money)
-    st.dataframe(control[["Nombre del rubro","Signo_rubro","Parcial original","Parcial gestión"]], use_container_width=True, height=650)
+    control=df_filtrado.groupby(["Rubro_etiqueta","Signo_rubro"],as_index=False).agg(Parcial_original=("Parcial","sum"),Parcial_gestion=("Parcial_Gestion","sum")); control["Parcial original"]=control["Parcial_original"].apply(fmt_money); control["Parcial gestión"]=control["Parcial_gestion"].apply(fmt_money)
+    st.dataframe(control[["Rubro_etiqueta","Signo_rubro","Parcial original","Parcial gestión"]], use_container_width=True, height=650)
 
 with tab10:
     st.subheader("🔎 Drilldown contable")
@@ -1863,16 +1891,16 @@ with tab10:
     drill=df_filtrado.copy()
     if buscar:
         t=buscar.lower(); mask=pd.Series(False,index=drill.index)
-        for col in ["Nombre cuenta","Detalle","des res","Detalle 2","Nombre del rubro","Proveedor_detectado","Factura_detectada"]:
+        for col in ["Nombre cuenta","Detalle","des res","Detalle 2","Rubro_etiqueta","Proveedor_detectado","Factura_detectada"]:
             if col in drill.columns: mask=mask|drill[col].astype(str).str.lower().str.contains(t,na=False)
         drill=drill[mask]
     total=drill["Parcial_Gestion"].sum(); cant=len(drill)
     rub="Sin datos"; prov="Sin datos"; suc="Sin datos"
     if not drill.empty:
-        rub=drill.groupby("Nombre del rubro")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]; prov=drill.groupby("Proveedor_detectado")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]; suc=drill.groupby("Sucursal")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]
+        rub=drill.groupby("Rubro_etiqueta")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]; prov=drill.groupby("Proveedor_detectado")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]; suc=drill.groupby("Sucursal")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]
     k1,k2,k3,k4=st.columns(4); k1.metric("Total selección filtrada",fmt_money(total)); k2.metric("Cantidad movimientos",f"{cant}"); k3.metric("Proveedor principal",prov); k4.metric("Rubro principal",rub); st.caption(f"Sucursal con mayor impacto en la búsqueda: {suc}")
     dm=drill.copy(); dm["Parcial"]=dm["Parcial"].apply(fmt_money); dm["Parcial gestión"]=dm["Parcial_Gestion"].apply(fmt_money)
-    cols=["Fecha","Mes","Sucursal","Cuenta:","Nombre cuenta","Rubro_calc","Nombre del rubro","Grupo_PNL","Concepto_PNL","Proveedor_detectado","Factura_detectada","Categoria_proveedor","Detalle","des res","Detalle 2","Parcial","Parcial gestión"]
+    cols=["Fecha","Mes","Sucursal","Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL","Concepto_PNL","Proveedor_detectado","Factura_detectada","Categoria_proveedor","Detalle","des res","Detalle 2","Parcial","Parcial gestión"]
     st.dataframe(dm[[c for c in cols if c in dm.columns]], use_container_width=True, height=650)
     st.download_button("⬇️ Descargar drilldown filtrado", data=drill.to_csv(index=False).encode("utf-8-sig"), file_name="drilldown_mayores_lux.csv", mime="text/csv")
 
@@ -1920,7 +1948,7 @@ with tab11:
 
             columnas_identificacion = [
                 "Fecha", "Mes", "Sucursal", "Cuenta:", "Nombre cuenta", "Nro.",
-                "Detalle", "des res", "Detalle 2", "Dpto", "Nombre del rubro",
+                "Detalle", "des res", "Detalle 2", "Dpto", "Rubro_etiqueta",
             ]
             columnas_control = centros_auditoria + ["Suma imputación %", "Exceso %"]
             detalle_auditoria = sospechosos[[c for c in columnas_identificacion + columnas_control if c in sospechosos.columns]].copy()
