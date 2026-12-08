@@ -267,7 +267,7 @@ def ordenar_categorias_por_total(df, categoria_col, valor_col):
     if df.empty or categoria_col not in df.columns or valor_col not in df.columns:
         return []
     return (
-        df.groupby(categoria_col, as_index=False)[valor_col]
+        df.groupby(categoria_col, as_index=False, observed=True)[valor_col]
         .sum()
         .sort_values(valor_col, ascending=False)[categoria_col]
         .astype(str)
@@ -304,9 +304,9 @@ def construir_ranking_cuentas(base):
     """Combina magnitud, variación, recurrencia y salto para priorizar cuentas."""
     columnas = ["Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Grupo_PNL"]
     if base.empty: return pd.DataFrame()
-    mensual = base.groupby(columnas + ["Mes"], as_index=False)["Importe_CC"].sum()
+    mensual = base.groupby(columnas + ["Mes"], as_index=False, observed=True)["Importe_CC"].sum()
     meses = sorted(mensual["Mes"].dropna().unique())
-    piv = mensual.pivot_table(index=columnas, columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0).reset_index()
+    piv = mensual.pivot_table(index=columnas, columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0, observed=True).reset_index()
     valores = piv[meses].astype(float) if meses else pd.DataFrame(index=piv.index)
     actual = meses[-1] if meses else None
     anterior = meses[-2] if len(meses) >= 2 else None
@@ -373,8 +373,11 @@ def cargar_datos():
     # Guardar las columnas físicas Q:Z como porcentajes antes de tratar importes.
     # Esto evita confundir, por nombres repetidos, el % de imputación con las columnas monetarias posteriores.
     if len(df.columns) >= 26:
+        columnas_pct_fisicas = list(df.columns[16:26])
         for posicion, etiqueta in enumerate(IMPUTACION_PCT_ETIQUETAS):
-            df[f"Pct_imputacion__{etiqueta}"] = df.iloc[:, 16 + posicion].apply(limpiar_porcentaje)
+            df[f"Pct_imputacion__{etiqueta}"] = df.iloc[:, 16 + posicion].apply(limpiar_porcentaje).astype("float32")
+    else:
+        columnas_pct_fisicas = []
     if "Fecha" in df.columns:
         df["Fecha"] = pd.to_datetime(df["Fecha"], errors="coerce", dayfirst=True)
         df["Mes"] = df["Fecha"].dt.to_period("M").astype(str)
@@ -383,11 +386,13 @@ def cargar_datos():
     for col in ["Debe", "Haber", "Parcial"]:
         df[col] = df[col].apply(limpiar_numero) if col in df.columns else 0.0
     columnas_originales = [c for c in df.columns if not c.startswith("Pct_imputacion__")]
+    columnas_importe_fuente = []
     for centro in CENTROS_COSTO:
         aliases = [centro] + (["KINTO"] if centro == "Finanzas" else [])
         candidatos = [c for c in columnas_originales if any(c == a or c.startswith(f"{a}.") for a in aliases)]
         # Si existen nombres duplicados, pandas agrega .1 a las columnas monetarias: se toma la última.
         origen_importe = candidatos[-1] if candidatos else None
+        if origen_importe: columnas_importe_fuente.append(origen_importe)
         df[f"{centro}_Importe"] = df[origen_importe].apply(limpiar_numero) if origen_importe else 0.0
     if "Rub" in df.columns and "SRub" in df.columns:
         df["Rubro_calc"] = df["Rub"].apply(normalizar_rubro) + "-" + df["SRub"].apply(normalizar_rubro)
@@ -412,16 +417,29 @@ def cargar_datos():
     df["Concepto_PNL_base"] = df["Concepto_PNL_base"].fillna("Sin clasificar")
     df["Concepto_PNL"] = df["Concepto_PNL"].fillna(df["Rubro_etiqueta"])
     df["Logica_PNL"] = df["Logica_PNL"].fillna("sin lógica")
-    registros = df[["Detalle", "des res", "Detalle 2"]].to_dict("records")
-    df["Factura_detectada"] = [extraer_factura(r) for r in registros]
+    registros = (
+        {"Detalle": det, "des res": des, "Detalle 2": d2}
+        for det, des, d2 in zip(df["Detalle"], df["des res"], df["Detalle 2"])
+    )
+    facturas = []
+    proveedores = []
+    for registro in registros:
+        facturas.append(extraer_factura(registro))
+        proveedores.append(detectar_proveedor(registro))
+    df["Factura_detectada"] = facturas
     proveedor_info = pd.DataFrame(
-        [detectar_proveedor(r) for r in registros],
+        proveedores,
         columns=["Proveedor_detectado", "Proveedor_fuente", "Confianza_proveedor"],
         index=df.index,
     )
     df[["Proveedor_detectado", "Proveedor_fuente", "Confianza_proveedor"]] = proveedor_info
-    df["Texto_movimiento"] = df["Detalle"].astype(str) + " " + df["des res"].astype(str) + " " + df["Detalle 2"].astype(str)
-    df["Categoria_proveedor"] = [categoria_proveedor(p, t) for p, t in zip(df["Proveedor_detectado"], df["Texto_movimiento"])]
+    texto_movimiento = df["Detalle"].astype(str) + " " + df["des res"].astype(str) + " " + df["Detalle 2"].astype(str)
+    df["Categoria_proveedor"] = [categoria_proveedor(p, t) for p, t in zip(df["Proveedor_detectado"], texto_movimiento)]
+    # Las columnas físicas ya fueron preservadas en campos internos; quitarlas evita duplicar memoria.
+    columnas_descartar = list(dict.fromkeys(columnas_pct_fisicas + columnas_importe_fuente))
+    df = df.drop(columns=[c for c in columnas_descartar if c in df.columns], errors="ignore")
+    for col in ["Mes", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_calc", "Rubro_etiqueta", "Grupo_PNL", "Concepto_PNL_base", "Concepto_PNL", "Signo_rubro", "Proveedor_detectado", "Proveedor_fuente", "Confianza_proveedor", "Categoria_proveedor"]:
+        if col in df.columns: df[col] = df[col].astype("category")
     return df
 
 def preparar_costos(df, centros_sel, grupos, meses):
@@ -451,7 +469,7 @@ def auditar_imputacion_horizontal(df, tolerancia=0.0001):
 
 def tabla_variaciones(base, index_cols):
     meses = sorted(base["Mes"].dropna().unique())
-    piv = base.pivot_table(index=index_cols, columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0).reset_index()
+    piv = base.pivot_table(index=index_cols, columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0, observed=True).reset_index()
     if len(meses) >= 2:
         ant, act = meses[-2], meses[-1]
         piv["Mes anterior"] = piv[ant]; piv["Mes actual"] = piv[act]
@@ -950,8 +968,8 @@ def construir_matriz_direccion(base):
     actual = meses[-1]
     historicos = meses[:-1]
     if historicos:
-        hist_mes = base[base["Mes"].isin(historicos)].groupby(claves + ["Mes"], as_index=False)["Importe_CC"].sum()
-        hist = hist_mes.groupby(claves)["Importe_CC"].mean().rename("Promedio histórico").reset_index()
+        hist_mes = base[base["Mes"].isin(historicos)].groupby(claves + ["Mes"], as_index=False, observed=True)["Importe_CC"].sum()
+        hist = hist_mes.groupby(claves, observed=True)["Importe_CC"].mean().rename("Promedio histórico").reset_index()
         matriz = matriz.merge(hist, on=claves, how="left")
     else: matriz["Promedio histórico"] = np.nan
     matriz["Promedio histórico"] = matriz["Promedio histórico"].fillna(0)
@@ -1201,7 +1219,7 @@ with tab_cuentas:
         c2.metric("Participación", fmt_pct(fila_cuenta["Participación"]))
         c3.metric("Variación", fmt_money(fila_cuenta["Variación $"]), fmt_pct(fila_cuenta["Variación %"]))
         c4.metric("Diagnóstico", fila_cuenta["Clasificación"])
-        evo_cta = detalle_cuenta.groupby("Mes", as_index=False)["Importe_CC"].sum().sort_values("Mes")
+        evo_cta = detalle_cuenta.groupby("Mes", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Mes")
         evo_cta["Etiqueta"] = evo_cta["Importe_CC"].apply(fmt_money_short)
         fig_cta = px.line(evo_cta, x="Mes", y="Importe_CC", markers=True, text="Etiqueta", title=f"Evolución mensual · {cuenta_elegida}", color_discrete_sequence=["#0B6B3A"])
         fig_cta.update_traces(textposition="top center", line=dict(width=3))
@@ -1209,13 +1227,13 @@ with tab_cuentas:
         st.plotly_chart(fig_cta, use_container_width=True)
         a1, a2, a3 = st.columns(3)
         with a1:
-            por_suc = detalle_cuenta.groupby("Sucursal", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
+            por_suc = detalle_cuenta.groupby("Sucursal", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
             fig = px.bar(por_suc, x="Sucursal", y="Importe_CC", title="Por sucursal", color_discrete_sequence=["#0B6B3A"]); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
         with a2:
-            por_prov = detalle_cuenta.groupby("Proveedor_detectado", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(10)
+            por_prov = detalle_cuenta.groupby("Proveedor_detectado", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(10)
             fig = px.bar(por_prov.sort_values("Importe_CC"), x="Importe_CC", y="Proveedor_detectado", orientation="h", title="Por proveedor", color_discrete_sequence=["#2D7FB8"]); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
         with a3:
-            por_dpto = detalle_cuenta.groupby("Dpto", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(10)
+            por_dpto = detalle_cuenta.groupby("Dpto", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(10)
             fig = px.bar(por_dpto.sort_values("Importe_CC"), x="Importe_CC", y="Dpto", orientation="h", title="Por departamento de origen", color_discrete_sequence=["#D98C10"]); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
         mov_cta = detalle_cuenta.copy(); mov_cta["Impacto_abs"] = mov_cta["Importe_CC"].abs(); mov_cta = mov_cta.sort_values("Impacto_abs", ascending=False)
         with st.expander("Movimientos principales de la cuenta"):
@@ -1228,7 +1246,7 @@ with tab_distribucion:
     if flujo_global.empty:
         st.info("No hay importes distribuidos para los filtros seleccionados.")
     else:
-        por_tipo = flujo_global.groupby("Tipo de asignación", as_index=False)["Importe"].sum()
+        por_tipo = flujo_global.groupby("Tipo de asignación", as_index=False, observed=True)["Importe"].sum()
         directo = por_tipo.loc[por_tipo["Tipo de asignación"] == "Asignación directa / sector originante", "Importe"].sum()
         distribuido = por_tipo.loc[por_tipo["Tipo de asignación"] == "Recibido por distribución", "Importe"].sum()
         total_flujo = directo + distribuido
@@ -1239,11 +1257,11 @@ with tab_distribucion:
         d4.metric("Centros receptores", flujo_global["Centro destino"].nunique())
         col_a, col_b = st.columns(2)
         with col_a:
-            suc_tipo = flujo_global.groupby(["Sucursal", "Tipo de asignación"], as_index=False)["Importe"].sum()
+            suc_tipo = flujo_global.groupby(["Sucursal", "Tipo de asignación"], as_index=False, observed=True)["Importe"].sum()
             fig = px.bar(suc_tipo, x="Sucursal", y="Importe", color="Tipo de asignación", barmode="stack", title="Asignación directa y distribución por sucursal", color_discrete_sequence=["#0B6B3A", "#D98C10"])
             fig.update_xaxes(tickangle=-30); aplicar_estilo_figura(fig, 420); st.plotly_chart(fig, use_container_width=True)
         with col_b:
-            sankey_base = flujo_global.groupby(["Departamento origen", "Centro destino"], as_index=False)["Importe"].sum()
+            sankey_base = flujo_global.groupby(["Departamento origen", "Centro destino"], as_index=False, observed=True)["Importe"].sum()
             sankey_base = sankey_base[sankey_base["Importe"].abs() > 0]
             origenes = sankey_base["Departamento origen"].astype(str).unique().tolist()
             destinos = sankey_base["Centro destino"].astype(str).unique().tolist()
@@ -1263,7 +1281,7 @@ with tab_distribucion:
         criterio["Provincia"] = criterio["Sucursal"].apply(provincia_desde_sucursal)
         pct_cols = [f"Pct_imputacion__{x}" for x in IMPUTACION_PCT_ETIQUETAS if f"Pct_imputacion__{x}" in criterio.columns]
         if pct_cols:
-            criterio_prov = criterio.groupby("Provincia", as_index=False)[pct_cols].mean()
+            criterio_prov = criterio.groupby("Provincia", as_index=False, observed=True)[pct_cols].mean()
             criterio_prov = criterio_prov.rename(columns={c:c.replace("Pct_imputacion__", "") for c in pct_cols})
             st.dataframe(criterio_prov, use_container_width=True, hide_index=True, column_config={c.replace("Pct_imputacion__", ""): st.column_config.NumberColumn(format="%.1f%%") for c in pct_cols})
             if len(criterio_prov) > 1:
@@ -1285,7 +1303,7 @@ with tab_distribucion:
             st.info("No se identificaron movimientos de Sucursal 1 con los filtros actuales.")
         else:
             flujo_s1 = construir_flujos_distribucion(base_s1, centros_global)
-            resumen_s1 = flujo_s1.groupby(["Tipo de asignación", "Centro destino"], as_index=False)["Importe"].sum().sort_values("Importe", ascending=False)
+            resumen_s1 = flujo_s1.groupby(["Tipo de asignación", "Centro destino"], as_index=False, observed=True)["Importe"].sum().sort_values("Importe", ascending=False)
             st.dataframe(resumen_s1, use_container_width=True, hide_index=True, column_config={"Importe": st.column_config.NumberColumn(format="$ %.0f")})
 
 # ---------- Proveedores y plan de acción ----------
@@ -1297,7 +1315,7 @@ with tab_acciones:
     else:
         acciones_base = base_global.copy()
         acciones_base["Proveedor_detectado"] = acciones_base["Proveedor_detectado"].fillna("PROVEEDOR NO IDENTIFICADO")
-        prov = acciones_base.groupby(["Proveedor_detectado", "Categoria_proveedor"], as_index=False).agg(
+        prov = acciones_base.groupby(["Proveedor_detectado", "Categoria_proveedor"], as_index=False, observed=True).agg(
             Gasto=("Importe_CC", "sum"),
             Movimientos=("Importe_CC", "size"),
             Meses=("Mes", "nunique"),
@@ -1345,7 +1363,7 @@ with tab_acciones:
         )
         proveedor_sel = st.selectbox("Proveedor para revisar", prov["Proveedor_detectado"].tolist(), key="proveedor_accion_nuevo")
         mov_prov = acciones_base[acciones_base["Proveedor_detectado"] == proveedor_sel].copy()
-        por_cuenta = mov_prov.groupby(["Cuenta:", "Nombre cuenta", "Rubro_etiqueta"], as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
+        por_cuenta = mov_prov.groupby(["Cuenta:", "Nombre cuenta", "Rubro_etiqueta"], as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
         st.markdown("#### Cuentas y movimientos relacionados")
         st.dataframe(por_cuenta.head(30), use_container_width=True, hide_index=True, column_config={"Importe_CC": st.column_config.NumberColumn("Importe", format="$ %.0f")})
         mov_prov["Impacto_abs"] = mov_prov["Importe_CC"].abs()
@@ -1393,7 +1411,7 @@ with tab_auditoria:
     st.subheader("🛡️ Auditoría contable y trazabilidad")
     aud_signos, aud_mov, aud_pct, aud_modelo = st.tabs(["Signos", "Movimientos", "Imputaciones >100%", "Modelo"])
     with aud_signos:
-        signos = df_global.groupby(["Rubro_etiqueta", "Signo_rubro"], as_index=False).agg(
+        signos = df_global.groupby(["Rubro_etiqueta", "Signo_rubro"], as_index=False, observed=True).agg(
             Parcial_original=("Parcial", "sum"), Parcial_gestion=("Parcial_Gestion", "sum"), Movimientos=("Parcial", "size")
         )
         st.dataframe(
