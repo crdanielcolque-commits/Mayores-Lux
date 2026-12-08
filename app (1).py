@@ -417,24 +417,48 @@ def cargar_datos():
     df["Concepto_PNL_base"] = df["Concepto_PNL_base"].fillna("Sin clasificar")
     df["Concepto_PNL"] = df["Concepto_PNL"].fillna(df["Rubro_etiqueta"])
     df["Logica_PNL"] = df["Logica_PNL"].fillna("sin lógica")
-    registros = (
-        {"Detalle": det, "des res": des, "Detalle 2": d2}
-        for det, des, d2 in zip(df["Detalle"], df["des res"], df["Detalle 2"])
+    # Extracción vectorizada: evita crear cientos de miles de diccionarios durante el arranque.
+    detalle = df["Detalle"].fillna("").astype(str)
+    descripcion = df["des res"].fillna("").astype(str)
+    detalle2 = df["Detalle 2"].fillna("").astype(str).str.strip()
+    texto_movimiento = detalle + " " + descripcion + " " + detalle2
+    df["Factura_detectada"] = texto_movimiento.str.extract(
+        r"\b((?:F|FC|FA|FB)?\s*[A-Z]?\d{4,5}[- ]\d{5,12})\b", expand=False
+    ).fillna("").str.strip()
+    patron_proveedor = r"(?:F|FC|FA|FB)\s*:?\s*[A-Z]?\d{4,5}[- ]?\d{5,12}\s*[-:]\s*(.+)$"
+    prov_des = descripcion.str.extract(patron_proveedor, flags=re.I, expand=False)
+    prov_det = detalle.str.extract(patron_proveedor, flags=re.I, expand=False)
+    d2_valido = detalle2.where(
+        detalle2.str.len().ge(3)
+        & ~detalle2.isin([".", "-", "0"])
+        & detalle2.str.contains(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]", regex=True, na=False)
     )
-    facturas = []
-    proveedores = []
-    for registro in registros:
-        facturas.append(extraer_factura(registro))
-        proveedores.append(detectar_proveedor(registro))
-    df["Factura_detectada"] = facturas
-    proveedor_info = pd.DataFrame(
-        proveedores,
-        columns=["Proveedor_detectado", "Proveedor_fuente", "Confianza_proveedor"],
-        index=df.index,
+    proveedor_base = prov_des.combine_first(prov_det).combine_first(d2_valido).fillna("PROVEEDOR NO IDENTIFICADO")
+    unicos = proveedor_base.astype(str).unique()
+    mapa_proveedores = {p: normalizar_proveedor_nombre(p) for p in unicos}
+    df["Proveedor_detectado"] = proveedor_base.map(mapa_proveedores).fillna("PROVEEDOR NO IDENTIFICADO")
+    df["Proveedor_fuente"] = np.select(
+        [prov_des.notna(), prov_det.notna(), d2_valido.notna()],
+        ["Descripción del asiento", "Detalle", "Detalle 2"], default="Sin dato estructurado"
     )
-    df[["Proveedor_detectado", "Proveedor_fuente", "Confianza_proveedor"]] = proveedor_info
-    texto_movimiento = df["Detalle"].astype(str) + " " + df["des res"].astype(str) + " " + df["Detalle 2"].astype(str)
-    df["Categoria_proveedor"] = [categoria_proveedor(p, t) for p, t in zip(df["Proveedor_detectado"], texto_movimiento)]
+    df["Confianza_proveedor"] = np.where(df["Proveedor_fuente"].eq("Sin dato estructurado"), "Baja", "Alta")
+    texto_categoria = (df["Proveedor_detectado"].astype(str) + " " + texto_movimiento).str.upper()
+    reglas_categoria = {
+        "Marketing digital":["META","GOOGLE","FACEBOOK","INSTAGRAM","ADS","PUBLICIDAD"],
+        "Marketplace / plataformas":["MERCADO LIBRE","MERCADOLIBRE","MERCADO PAGO"],
+        "Combustible / movilidad":["YPF","SHELL","AXION","COMBUSTIBLE","NAFTA","GASOIL"],
+        "Telecomunicaciones":["TELECOM","PERSONAL","MOVISTAR","CLARO","INTERNET","TELEFONO"],
+        "Energía / servicios":["EDESA","EJESA","GASNOR","LUZ","GAS","AGUA","ENERGIA"],
+        "Seguros":["SEGURO","SANCOR","FEDERACION","MAPFRE","ZURICH","SWISS MEDICAL"],
+        "Limpieza":["LIMPIEZA","BETA S.R.L","TAYKA"], "Seguridad":["SEGURIDAD","VIGILANC","ATIEMPO"],
+        "Residuos / ambiente":["HABITAT ECOLOGICO","LOGISTICA Y SERVICIOS AMBIENTALES","RESIDUOS"],
+        "Herramientas / mantenimiento":["KAESER","WURTH","VINCERE","COMPRESOR"],
+        "Toyota / terminal":["TOYOTA"], "Sistemas / software":["OVERSOFT","SIAC","SISTEMA","SOFTWARE","SALESFORCE","MANGO360"],
+        "Alquileres":["LOZANO","ALQUILER","ALQ","FIDEICOMISO"],
+        "Honorarios / profesionales":["HONORARIO","ESTUDIO","ASESOR","CONSULT"],
+    }
+    condiciones = [texto_categoria.str.contains("|".join(re.escape(k) for k in claves), na=False) for claves in reglas_categoria.values()]
+    df["Categoria_proveedor"] = np.select(condiciones, list(reglas_categoria.keys()), default="Otros / no clasificado")
     # Las columnas físicas ya fueron preservadas en campos internos; quitarlas evita duplicar memoria.
     columnas_descartar = list(dict.fromkeys(columnas_pct_fisicas + columnas_importe_fuente))
     df = df.drop(columns=[c for c in columnas_descartar if c in df.columns], errors="ignore")
