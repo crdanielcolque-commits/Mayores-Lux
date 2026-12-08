@@ -131,18 +131,21 @@ def fmt_pct(x):
     except Exception: return ""
 
 def formatear_tabla(df, moneda=(), enteros=(), porcentajes=(), puntos_pct=()):
-    """Devuelve una copia de presentación con formato argentino y separadores de miles."""
-    salida = df.copy()
+    """Mantiene tipos numéricos; el formato se aplica con configurar_columnas."""
+    return df.copy()
+
+def configurar_columnas(moneda=(), enteros=(), porcentajes=(), puntos_pct=()):
+    """Formato visual con miles sin convertir las columnas numéricas a texto."""
+    config = {}
     for col in moneda:
-        if col in salida.columns: salida[col] = salida[col].map(fmt_money)
+        config[col] = st.column_config.NumberColumn(format="$ %,.0f")
     for col in enteros:
-        if col in salida.columns: salida[col] = salida[col].map(fmt_int)
+        config[col] = st.column_config.NumberColumn(format="%,d")
     for col in porcentajes:
-        if col in salida.columns: salida[col] = salida[col].map(fmt_pct)
+        config[col] = st.column_config.NumberColumn(format="percent")
     for col in puntos_pct:
-        if col in salida.columns:
-            salida[col] = salida[col].map(lambda x: "" if pd.isna(x) else f"{float(x):,.1f}%".replace(",", "X").replace(".", ",").replace("X", "."))
-    return salida
+        config[col] = st.column_config.NumberColumn(format="%.1f%%")
+    return config
 
 def signo_factor_por_rubro(nombre_rubro): return -1 if SIGNO_RUBRO.get(limpiar_texto(nombre_rubro), "+") == "-" else 1
 
@@ -1202,6 +1205,10 @@ with tab_resumen:
                 porcentajes=["Variación %", "Participación", "Recurrencia"],
             ),
             use_container_width=True, hide_index=True, height=330,
+            column_config=configurar_columnas(
+                moneda=["Monto actual", "Variación $"], enteros=["Puntaje prioridad"],
+                porcentajes=["Variación %", "Participación", "Recurrencia"],
+            ),
         )
 
 with tab_focos:
@@ -1237,6 +1244,10 @@ with tab_focos:
                     enteros=["Puntaje prioridad"], porcentajes=["Variación %", "Participación", "Recurrencia"],
                 ),
                 use_container_width=True, hide_index=True, height=480,
+                column_config=configurar_columnas(
+                    moneda=["Monto anterior", "Monto actual", "Variación $", "Promedio histórico"],
+                    enteros=["Puntaje prioridad"], porcentajes=["Variación %", "Participación", "Recurrencia"],
+                ),
             )
 
 with tab_cuentas:
@@ -1262,6 +1273,9 @@ with tab_cuentas:
                         moneda=["Monto actual", "Variación $"], porcentajes=["Participación"],
                     ),
                     use_container_width=True, hide_index=True,
+                    column_config=configurar_columnas(
+                        moneda=["Monto actual", "Variación $"], porcentajes=["Participación"],
+                    ),
                 )
         top_pareto = cuentas_rank.head(20).copy()
         top_pareto["Etiqueta"] = top_pareto["Monto actual"].apply(fmt_money_short)
@@ -1305,6 +1319,7 @@ with tab_cuentas:
                     moneda=["Importe_CC"],
                 ),
                 use_container_width=True, hide_index=True, height=500,
+                column_config=configurar_columnas(moneda=["Importe_CC"]),
             )
 
 with tab_distribucion:
@@ -1372,7 +1387,11 @@ with tab_distribucion:
         else:
             flujo_s1 = construir_flujos_distribucion(base_s1, centros_global)
             resumen_s1 = flujo_s1.groupby(["Tipo de asignación", "Centro destino"], as_index=False, observed=True)["Importe"].sum().sort_values("Importe", ascending=False)
-            st.dataframe(formatear_tabla(resumen_s1, moneda=["Importe"]), use_container_width=True, hide_index=True)
+            st.dataframe(
+                formatear_tabla(resumen_s1, moneda=["Importe"]),
+                use_container_width=True, hide_index=True,
+                column_config=configurar_columnas(moneda=["Importe"]),
+            )
 
 # ---------- Proveedores y plan de acción ----------
 with tab_acciones:
@@ -1432,6 +1451,7 @@ with tab_acciones:
                     moneda=["Importe_CC"],
                 ),
                 use_container_width=True, hide_index=True, height=500,
+                column_config=configurar_columnas(moneda=["Importe_CC"]),
             )
             st.stop()
         top_prov = prov.head(15).copy()
@@ -1450,12 +1470,19 @@ with tab_acciones:
                 moneda=["Gasto"], porcentajes=["Participación"], enteros=["Movimientos", "Meses", "Cuentas", "Sucursales"],
             ),
             use_container_width=True, hide_index=True, height=500,
+            column_config=configurar_columnas(
+                moneda=["Gasto"], porcentajes=["Participación"], enteros=["Movimientos", "Meses", "Cuentas", "Sucursales"],
+            ),
         )
         proveedor_sel = st.selectbox("Proveedor para revisar", prov["Proveedor_detectado"].tolist(), key="proveedor_accion_nuevo")
         mov_prov = acciones_base[acciones_base["Proveedor_detectado"] == proveedor_sel].copy()
         por_cuenta = mov_prov.groupby(["Cuenta:", "Nombre cuenta", "Rubro_etiqueta"], as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
         st.markdown("#### Cuentas y movimientos relacionados")
-        st.dataframe(formatear_tabla(por_cuenta.head(30), moneda=["Importe_CC"]), use_container_width=True, hide_index=True)
+        st.dataframe(
+            formatear_tabla(por_cuenta.head(30), moneda=["Importe_CC"]),
+            use_container_width=True, hide_index=True,
+            column_config=configurar_columnas(moneda=["Importe_CC"]),
+        )
         mov_prov["Impacto_abs"] = mov_prov["Importe_CC"].abs()
         st.dataframe(
             formatear_tabla(
@@ -1463,6 +1490,7 @@ with tab_acciones:
                 moneda=["Importe_CC"],
             ),
             use_container_width=True, hide_index=True, height=430,
+            column_config=configurar_columnas(moneda=["Importe_CC"]),
         )
 
 # ---------- Resultados ----------
@@ -1491,6 +1519,7 @@ with tab_resultados:
         st.dataframe(
             formatear_tabla(pnl_mostrar, moneda=sorted(meses_global) + ["Acumulado"]),
             use_container_width=True, hide_index=True, height=760,
+            column_config=configurar_columnas(moneda=sorted(meses_global) + ["Acumulado"]),
         )
         if not subtotales.empty:
             evo_resultados = subtotales.melt(id_vars=["Concepto"], value_vars=sorted(meses_global), var_name="Mes", value_name="Importe")
@@ -1510,6 +1539,7 @@ with tab_auditoria:
         st.dataframe(
             formatear_tabla(signos, moneda=["Parcial_original", "Parcial_gestion"], enteros=["Movimientos"]),
             use_container_width=True, hide_index=True, height=600,
+            column_config=configurar_columnas(moneda=["Parcial_original", "Parcial_gestion"], enteros=["Movimientos"]),
         )
     with aud_mov:
         buscar_nuevo = st.text_input("Buscar cuenta, proveedor, factura, detalle o rubro", key="buscar_movimientos_nuevo")
@@ -1529,6 +1559,7 @@ with tab_auditoria:
                     moneda=["Parcial_Gestion"],
                 ),
                 use_container_width=True, hide_index=True, height=620,
+                column_config=configurar_columnas(moneda=["Parcial_Gestion"]),
             )
             st.download_button("Descargar búsqueda", resultado_mov.to_csv(index=False).encode("utf-8-sig"), "movimientos_filtrados.csv", "text/csv")
     with aud_pct:
