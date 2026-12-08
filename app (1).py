@@ -116,19 +116,33 @@ def fmt_money(x):
     return "$ {:,.0f}".format(x).replace(",", ".")
 
 def fmt_money_short(x):
-    try: x = float(x)
-    except Exception: x = 0
-    signo = "-" if x < 0 else ""; x = abs(x)
-    if x >= 1_000_000_000: return f"{signo}$ {x/1_000_000_000:.1f}B"
-    if x >= 1_000_000: return f"{signo}$ {x/1_000_000:.1f}M"
-    if x >= 1_000: return f"{signo}$ {x/1_000:.0f}K"
-    return f"{signo}$ {x:.0f}"
+    # Se conserva el nombre por compatibilidad, pero se muestra el importe completo:
+    # las abreviaturas M/K dificultaban leer y comparar cifras ejecutivas.
+    return fmt_money(x)
+
+def fmt_int(x):
+    try: return f"{int(round(float(x))):,}".replace(",", ".")
+    except Exception: return "0"
 
 def fmt_pct(x):
     try:
         if pd.isna(x): return ""
         return "{:.1%}".format(float(x))
     except Exception: return ""
+
+def formatear_tabla(df, moneda=(), enteros=(), porcentajes=(), puntos_pct=()):
+    """Devuelve una copia de presentación con formato argentino y separadores de miles."""
+    salida = df.copy()
+    for col in moneda:
+        if col in salida.columns: salida[col] = salida[col].map(fmt_money)
+    for col in enteros:
+        if col in salida.columns: salida[col] = salida[col].map(fmt_int)
+    for col in porcentajes:
+        if col in salida.columns: salida[col] = salida[col].map(fmt_pct)
+    for col in puntos_pct:
+        if col in salida.columns:
+            salida[col] = salida[col].map(lambda x: "" if pd.isna(x) else f"{float(x):,.1f}%".replace(",", "X").replace(".", ",").replace("X", "."))
+    return salida
 
 def signo_factor_por_rubro(nombre_rubro): return -1 if SIGNO_RUBRO.get(limpiar_texto(nombre_rubro), "+") == "-" else 1
 
@@ -425,13 +439,30 @@ def cargar_datos():
     df["Factura_detectada"] = texto_movimiento.str.extract(
         r"\b((?:F|FC|FA|FB)?\s*[A-Z]?\d{4,5}[- ]\d{5,12})\b", expand=False
     ).fillna("").str.strip()
-    patron_proveedor = r"(?:F|FC|FA|FB)\s*:?\s*[A-Z]?\d{4,5}[- ]?\d{5,12}\s*[-:]\s*(.+)$"
+    # Los mayores usan varios prefijos (F, Ft, FC, NC, ND, CI, etc.) y el
+    # número suele venir concatenado. Capturamos la razón social posterior al
+    # comprobante y evitamos interpretar códigos internos como proveedores.
+    patron_proveedor = r"(?:F(?:T|C)?|FA|FB|NC|ND|NCI|NDI|FG|CI)\s*:?\s*[A-Z]?\d{4,16}(?:[- ]?\d{4,12})?\s*[-:]\s*(.+)$"
     prov_des = descripcion.str.extract(patron_proveedor, flags=re.I, expand=False)
     prov_det = detalle.str.extract(patron_proveedor, flags=re.I, expand=False)
+    claves_alias = "|".join(re.escape(_clave_texto(x)) for x in ALIAS_PROVEEDORES)
+    d2_clave = detalle2.map(_clave_texto)
+    d2_parece_codigo = d2_clave.str.fullmatch(
+        r"(?:NVO|REP|OR|ORO|MOVA?|VI|CR|LC|OT|INT|TALLER|USADO|PPAA|KINTO)[A-Z0-9 -]*",
+        na=False,
+    )
+    d2_excluido = d2_clave.str.contains(
+        "|".join(re.escape(_clave_texto(x)) for x in NO_PROVEEDOR), na=False, regex=True
+    )
+    d2_dos_palabras = d2_clave.str.count(r"\b[A-Z]{3,}\b").ge(2)
+    d2_alias_conocido = d2_clave.str.contains(claves_alias, na=False, regex=True)
     d2_valido = detalle2.where(
         detalle2.str.len().ge(3)
         & ~detalle2.isin([".", "-", "0"])
         & detalle2.str.contains(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]", regex=True, na=False)
+        & ~d2_parece_codigo
+        & ~d2_excluido
+        & (d2_dos_palabras | d2_alias_conocido)
     )
     proveedor_base = prov_des.combine_first(prov_det).combine_first(d2_valido).fillna("PROVEEDOR NO IDENTIFICADO")
     unicos = proveedor_base.astype(str).unique()
@@ -441,7 +472,10 @@ def cargar_datos():
         [prov_des.notna(), prov_det.notna(), d2_valido.notna()],
         ["Descripción del asiento", "Detalle", "Detalle 2"], default="Sin dato estructurado"
     )
-    df["Confianza_proveedor"] = np.where(df["Proveedor_fuente"].eq("Sin dato estructurado"), "Baja", "Alta")
+    df["Confianza_proveedor"] = np.select(
+        [prov_des.notna() | prov_det.notna(), d2_valido.notna()],
+        ["Alta", "Media"], default="Baja"
+    )
     texto_categoria = (df["Proveedor_detectado"].astype(str) + " " + texto_movimiento).str.upper()
     reglas_categoria = {
         "Marketing digital":["META","GOOGLE","FACEBOOK","INSTAGRAM","ADS","PUBLICIDAD"],
@@ -1020,7 +1054,8 @@ def aplicar_estilo_figura(fig, altura=390):
         height=altura, margin=dict(l=15, r=15, t=55, b=15),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family="Inter, Arial", color="#263238"),
-        title_font=dict(size=17, color="#173A2B"), legend_title_text=""
+        title_font=dict(size=17, color="#173A2B"), legend_title_text="",
+        separators=",."
     )
     fig.update_xaxes(showgrid=True, gridcolor="#E8EEE9", zerolinecolor="#B7C7BD")
     fig.update_yaxes(showgrid=False, zerolinecolor="#B7C7BD")
@@ -1148,8 +1183,8 @@ with tab_resumen:
         r1, r2, r3, r4, r5 = st.columns(5)
         with r1: tarjeta_kpi(f"Gasto {mes_g}", fmt_money(gasto_g), label_centros(centros_global))
         with r2: tarjeta_kpi("Variación", fmt_money(variacion_g), f"contra {anterior_g or 'sin comparación'}", "mal" if variacion_g > 0 else "bien")
-        with r3: tarjeta_kpi("Cuentas de monto alto estable", str(len(estable_g)), "No presentan gran desvío, pero concentran costo", "alerta")
-        with r4: tarjeta_kpi("Saltos abruptos", str(len(saltos_g)), "Cambio material contra patrón histórico", "mal" if len(saltos_g) else "bien")
+        with r3: tarjeta_kpi("Cuentas de monto alto estable", fmt_int(len(estable_g)), "No presentan gran desvío, pero concentran costo", "alerta")
+        with r4: tarjeta_kpi("Saltos abruptos", fmt_int(len(saltos_g)), "Cambio material contra patrón histórico", "mal" if len(saltos_g) else "bien")
         with r5: tarjeta_kpi("Cuenta de mayor peso", fmt_money(mayor_cuenta_g["Monto actual"]), f"{mayor_cuenta_g['Cuenta:']} · {mayor_cuenta_g['Nombre cuenta']}")
         mensajes = []
         if not estable_g.empty:
@@ -1161,15 +1196,12 @@ with tab_resumen:
         if mensajes: st.markdown(f'<div class="lux-alert">{" ".join(mensajes)}</div>', unsafe_allow_html=True)
         radar = ranking_global.head(8).copy()
         st.dataframe(
-            radar[["Puntaje prioridad", "Clasificación", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Monto actual", "Variación $", "Variación %", "Participación", "Recurrencia"]],
+            formatear_tabla(
+                radar[["Puntaje prioridad", "Clasificación", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Monto actual", "Variación $", "Variación %", "Participación", "Recurrencia"]],
+                moneda=["Monto actual", "Variación $"], enteros=["Puntaje prioridad"],
+                porcentajes=["Variación %", "Participación", "Recurrencia"],
+            ),
             use_container_width=True, hide_index=True, height=330,
-            column_config={
-                "Monto actual": st.column_config.NumberColumn(format="$ %.0f"),
-                "Variación $": st.column_config.NumberColumn(format="$ %.0f"),
-                "Variación %": st.column_config.NumberColumn(format="percent"),
-                "Participación": st.column_config.NumberColumn(format="percent"),
-                "Recurrencia": st.column_config.NumberColumn(format="percent"),
-            }
         )
 
 with tab_focos:
@@ -1195,14 +1227,16 @@ with tab_focos:
             )
             fig_foco.add_vline(x=0, line_dash="dash", line_color="#9BAAA1")
             fig_foco.update_xaxes(tickformat=".0%", title="Variación mensual")
-            fig_foco.update_yaxes(tickprefix="$ ", title="Monto del último mes")
+            fig_foco.update_yaxes(tickformat=",.0f", tickprefix="$ ", title="Monto del último mes")
             aplicar_estilo_figura(fig_foco, 500)
             st.plotly_chart(fig_foco, use_container_width=True)
             st.dataframe(
-                foco[["Puntaje prioridad", "Clasificación", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Monto anterior", "Monto actual", "Variación $", "Variación %", "Promedio histórico", "Participación", "Recurrencia"]].head(40),
+                formatear_tabla(
+                    foco[["Puntaje prioridad", "Clasificación", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Monto anterior", "Monto actual", "Variación $", "Variación %", "Promedio histórico", "Participación", "Recurrencia"]].head(40),
+                    moneda=["Monto anterior", "Monto actual", "Variación $", "Promedio histórico"],
+                    enteros=["Puntaje prioridad"], porcentajes=["Variación %", "Participación", "Recurrencia"],
+                ),
                 use_container_width=True, hide_index=True, height=480,
-                column_config={c: st.column_config.NumberColumn(format="$ %.0f") for c in ["Monto anterior", "Monto actual", "Variación $", "Promedio histórico"]} |
-                              {c: st.column_config.NumberColumn(format="percent") for c in ["Variación %", "Participación", "Recurrencia"]}
             )
 
 with tab_cuentas:
@@ -1223,14 +1257,17 @@ with tab_cuentas:
             with st.expander("Cuentas sugeridas para seguimiento permanente", expanded=True):
                 st.caption("Se identifican por el número y nombre realmente presentes en la base; no se hardcodean códigos dudosos.")
                 st.dataframe(
-                    seguimiento[["Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Monto actual", "Variación $", "Participación", "Clasificación"]],
+                    formatear_tabla(
+                        seguimiento[["Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Monto actual", "Variación $", "Participación", "Clasificación"]],
+                        moneda=["Monto actual", "Variación $"], porcentajes=["Participación"],
+                    ),
                     use_container_width=True, hide_index=True,
-                    column_config={"Monto actual": st.column_config.NumberColumn(format="$ %.0f"), "Variación $": st.column_config.NumberColumn(format="$ %.0f"), "Participación": st.column_config.NumberColumn(format="percent")}
                 )
         top_pareto = cuentas_rank.head(20).copy()
         top_pareto["Etiqueta"] = top_pareto["Monto actual"].apply(fmt_money_short)
         fig_pareto = px.bar(top_pareto, x="Cuenta:", y="Monto actual", text="Etiqueta", color="Clasificación", title="Cuentas que concentran el gasto del último mes")
         fig_pareto.update_xaxes(tickangle=-45)
+        fig_pareto.update_yaxes(tickformat=",.0f", tickprefix="$ ")
         aplicar_estilo_figura(fig_pareto, 420)
         st.plotly_chart(fig_pareto, use_container_width=True)
         opciones_cuenta = (cuentas_rank["Cuenta:"].astype(str) + " · " + cuentas_rank["Nombre cuenta"].astype(str)).tolist()
@@ -1247,21 +1284,28 @@ with tab_cuentas:
         evo_cta["Etiqueta"] = evo_cta["Importe_CC"].apply(fmt_money_short)
         fig_cta = px.line(evo_cta, x="Mes", y="Importe_CC", markers=True, text="Etiqueta", title=f"Evolución mensual · {cuenta_elegida}", color_discrete_sequence=["#0B6B3A"])
         fig_cta.update_traces(textposition="top center", line=dict(width=3))
+        fig_cta.update_yaxes(tickformat=",.0f", tickprefix="$ ")
         aplicar_estilo_figura(fig_cta, 360)
         st.plotly_chart(fig_cta, use_container_width=True)
         a1, a2, a3 = st.columns(3)
         with a1:
             por_suc = detalle_cuenta.groupby("Sucursal", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
-            fig = px.bar(por_suc, x="Sucursal", y="Importe_CC", title="Por sucursal", color_discrete_sequence=["#0B6B3A"]); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
+            fig = px.bar(por_suc, x="Sucursal", y="Importe_CC", title="Por sucursal", color_discrete_sequence=["#0B6B3A"]); fig.update_yaxes(tickformat=",.0f", tickprefix="$ "); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
         with a2:
             por_prov = detalle_cuenta.groupby("Proveedor_detectado", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(10)
-            fig = px.bar(por_prov.sort_values("Importe_CC"), x="Importe_CC", y="Proveedor_detectado", orientation="h", title="Por proveedor", color_discrete_sequence=["#2D7FB8"]); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
+            fig = px.bar(por_prov.sort_values("Importe_CC"), x="Importe_CC", y="Proveedor_detectado", orientation="h", title="Por proveedor", color_discrete_sequence=["#2D7FB8"]); fig.update_xaxes(tickformat=",.0f", tickprefix="$ "); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
         with a3:
             por_dpto = detalle_cuenta.groupby("Dpto", as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(10)
-            fig = px.bar(por_dpto.sort_values("Importe_CC"), x="Importe_CC", y="Dpto", orientation="h", title="Por departamento de origen", color_discrete_sequence=["#D98C10"]); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
+            fig = px.bar(por_dpto.sort_values("Importe_CC"), x="Importe_CC", y="Dpto", orientation="h", title="Por departamento de origen", color_discrete_sequence=["#D98C10"]); fig.update_xaxes(tickformat=",.0f", tickprefix="$ "); aplicar_estilo_figura(fig, 320); st.plotly_chart(fig, use_container_width=True)
         mov_cta = detalle_cuenta.copy(); mov_cta["Impacto_abs"] = mov_cta["Importe_CC"].abs(); mov_cta = mov_cta.sort_values("Impacto_abs", ascending=False)
         with st.expander("Movimientos principales de la cuenta"):
-            st.dataframe(mov_cta[[c for c in ["Mes", "Fecha", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Proveedor_detectado", "Detalle", "des res", "Detalle 2", "Importe_CC"] if c in mov_cta.columns]].head(250), use_container_width=True, hide_index=True, height=500)
+            st.dataframe(
+                formatear_tabla(
+                    mov_cta[[c for c in ["Mes", "Fecha", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Proveedor_detectado", "Detalle", "des res", "Detalle 2", "Importe_CC"] if c in mov_cta.columns]].head(250),
+                    moneda=["Importe_CC"],
+                ),
+                use_container_width=True, hide_index=True, height=500,
+            )
 
 with tab_distribucion:
     st.subheader("🔀 Origen, distribución y destino del gasto")
@@ -1278,12 +1322,12 @@ with tab_distribucion:
         d1.metric("Costo analizado", fmt_money(total_flujo))
         d2.metric("Asignación directa", fmt_money(directo), fmt_pct(directo / total_flujo if total_flujo else np.nan))
         d3.metric("Recibido por distribución", fmt_money(distribuido), fmt_pct(distribuido / total_flujo if total_flujo else np.nan))
-        d4.metric("Centros receptores", flujo_global["Centro destino"].nunique())
+        d4.metric("Centros receptores", fmt_int(flujo_global["Centro destino"].nunique()))
         col_a, col_b = st.columns(2)
         with col_a:
             suc_tipo = flujo_global.groupby(["Sucursal", "Tipo de asignación"], as_index=False, observed=True)["Importe"].sum()
             fig = px.bar(suc_tipo, x="Sucursal", y="Importe", color="Tipo de asignación", barmode="stack", title="Asignación directa y distribución por sucursal", color_discrete_sequence=["#0B6B3A", "#D98C10"])
-            fig.update_xaxes(tickangle=-30); aplicar_estilo_figura(fig, 420); st.plotly_chart(fig, use_container_width=True)
+            fig.update_xaxes(tickangle=-30); fig.update_yaxes(tickformat=",.0f", tickprefix="$ "); aplicar_estilo_figura(fig, 420); st.plotly_chart(fig, use_container_width=True)
         with col_b:
             sankey_base = flujo_global.groupby(["Departamento origen", "Centro destino"], as_index=False, observed=True)["Importe"].sum()
             sankey_base = sankey_base[sankey_base["Importe"].abs() > 0]
@@ -1328,7 +1372,7 @@ with tab_distribucion:
         else:
             flujo_s1 = construir_flujos_distribucion(base_s1, centros_global)
             resumen_s1 = flujo_s1.groupby(["Tipo de asignación", "Centro destino"], as_index=False, observed=True)["Importe"].sum().sort_values("Importe", ascending=False)
-            st.dataframe(resumen_s1, use_container_width=True, hide_index=True, column_config={"Importe": st.column_config.NumberColumn(format="$ %.0f")})
+            st.dataframe(formatear_tabla(resumen_s1, moneda=["Importe"]), use_container_width=True, hide_index=True)
 
 # ---------- Proveedores y plan de acción ----------
 with tab_acciones:
@@ -1339,7 +1383,14 @@ with tab_acciones:
     else:
         acciones_base = base_global.copy()
         acciones_base["Proveedor_detectado"] = acciones_base["Proveedor_detectado"].fillna("PROVEEDOR NO IDENTIFICADO")
-        prov = acciones_base.groupby(["Proveedor_detectado", "Categoria_proveedor"], as_index=False, observed=True).agg(
+        proveedor_identificado = ~acciones_base["Proveedor_detectado"].astype(str).str.startswith("PROVEEDOR NO IDENTIFICADO")
+        base_identificada = acciones_base[proveedor_identificado].copy()
+        base_sin_proveedor = acciones_base[~proveedor_identificado].copy()
+        gasto_total_prov = acciones_base["Importe_CC"].abs().sum()
+        gasto_identificado = base_identificada["Importe_CC"].abs().sum()
+        gasto_sin_proveedor = base_sin_proveedor["Importe_CC"].abs().sum()
+        cobertura_proveedor = gasto_identificado / gasto_total_prov if gasto_total_prov else 0
+        prov = base_identificada.groupby(["Proveedor_detectado", "Categoria_proveedor"], as_index=False, observed=True).agg(
             Gasto=("Importe_CC", "sum"),
             Movimientos=("Importe_CC", "size"),
             Meses=("Mes", "nunique"),
@@ -1364,10 +1415,25 @@ with tab_acciones:
         )
         prov = prov.sort_values("Gasto", ascending=False)
         p1, p2, p3, p4 = st.columns(4)
-        p1.metric("Proveedores identificados", prov["Proveedor_detectado"].nunique())
+        p1.metric("Proveedores identificados", fmt_int(prov["Proveedor_detectado"].nunique()))
         p2.metric("Top 10 · concentración", fmt_pct(prov.head(10)["Participación"].sum()))
         p3.metric("Proveedor principal", prov.iloc[0]["Proveedor_detectado"] if not prov.empty else "Sin datos")
         p4.metric("Gasto proveedor principal", fmt_money(prov.iloc[0]["Gasto"] if not prov.empty else 0))
+        st.markdown(
+            f'<div class="lux-note"><b>Cobertura de identificación:</b> {fmt_pct(cobertura_proveedor)} del gasto. '
+            f'Quedan {fmt_money(gasto_sin_proveedor)} sin proveedor identificable; ese importe se informa por separado y no distorsiona el ranking.</div>',
+            unsafe_allow_html=True,
+        )
+        if prov.empty:
+            st.warning("No se identificaron proveedores confiables para los filtros seleccionados. Revisá el detalle de movimientos sin proveedor.")
+            st.dataframe(
+                formatear_tabla(
+                    base_sin_proveedor[[c for c in ["Mes", "Fecha", "Sucursal", "Cuenta:", "Nombre cuenta", "Detalle", "des res", "Detalle 2", "Importe_CC"] if c in base_sin_proveedor.columns]].head(250),
+                    moneda=["Importe_CC"],
+                ),
+                use_container_width=True, hide_index=True, height=500,
+            )
+            st.stop()
         top_prov = prov.head(15).copy()
         top_prov["Etiqueta"] = top_prov["Gasto"].apply(fmt_money_short)
         fig_prov = px.bar(
@@ -1375,26 +1441,28 @@ with tab_acciones:
             color="Categoria_proveedor", text="Etiqueta", title="Proveedores con mayor representación"
         )
         preparar_para_labels(fig_prov)
+        fig_prov.update_xaxes(tickformat=",.0f", tickprefix="$ ")
         aplicar_estilo_figura(fig_prov, 500)
         st.plotly_chart(fig_prov, use_container_width=True)
         st.dataframe(
-            prov[["Proveedor_detectado", "Categoria_proveedor", "Gasto", "Participación", "Movimientos", "Meses", "Cuentas", "Sucursales", "Acción sugerida"]].head(60),
+            formatear_tabla(
+                prov[["Proveedor_detectado", "Categoria_proveedor", "Gasto", "Participación", "Movimientos", "Meses", "Cuentas", "Sucursales", "Acción sugerida"]].head(60),
+                moneda=["Gasto"], porcentajes=["Participación"], enteros=["Movimientos", "Meses", "Cuentas", "Sucursales"],
+            ),
             use_container_width=True, hide_index=True, height=500,
-            column_config={
-                "Gasto": st.column_config.NumberColumn(format="$ %.0f"),
-                "Participación": st.column_config.NumberColumn(format="percent"),
-            }
         )
         proveedor_sel = st.selectbox("Proveedor para revisar", prov["Proveedor_detectado"].tolist(), key="proveedor_accion_nuevo")
         mov_prov = acciones_base[acciones_base["Proveedor_detectado"] == proveedor_sel].copy()
         por_cuenta = mov_prov.groupby(["Cuenta:", "Nombre cuenta", "Rubro_etiqueta"], as_index=False, observed=True)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
         st.markdown("#### Cuentas y movimientos relacionados")
-        st.dataframe(por_cuenta.head(30), use_container_width=True, hide_index=True, column_config={"Importe_CC": st.column_config.NumberColumn("Importe", format="$ %.0f")})
+        st.dataframe(formatear_tabla(por_cuenta.head(30), moneda=["Importe_CC"]), use_container_width=True, hide_index=True)
         mov_prov["Impacto_abs"] = mov_prov["Importe_CC"].abs()
         st.dataframe(
-            mov_prov.sort_values("Impacto_abs", ascending=False)[[c for c in ["Mes", "Fecha", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Detalle", "des res", "Detalle 2", "Importe_CC"] if c in mov_prov.columns]].head(150),
+            formatear_tabla(
+                mov_prov.sort_values("Impacto_abs", ascending=False)[[c for c in ["Mes", "Fecha", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Detalle", "des res", "Detalle 2", "Importe_CC"] if c in mov_prov.columns]].head(150),
+                moneda=["Importe_CC"],
+            ),
             use_container_width=True, hide_index=True, height=430,
-            column_config={"Importe_CC": st.column_config.NumberColumn("Importe", format="$ %.0f")}
         )
 
 # ---------- Resultados ----------
@@ -1421,12 +1489,13 @@ with tab_resultados:
         r4.metric("Resultado antes de impuestos", fmt_money(rai_r), fmt_pct(rai_r / ventas_r if ventas_r else np.nan))
         pnl_mostrar = pnl_nuevo[["Grupo", "Concepto visible", "Lógica", "Tipo"] + sorted(meses_global) + ["Acumulado"]].rename(columns={"Concepto visible": "Concepto"}).copy()
         st.dataframe(
-            pnl_mostrar, use_container_width=True, hide_index=True, height=760,
-            column_config={m: st.column_config.NumberColumn(format="$ %.0f") for m in sorted(meses_global) + ["Acumulado"]}
+            formatear_tabla(pnl_mostrar, moneda=sorted(meses_global) + ["Acumulado"]),
+            use_container_width=True, hide_index=True, height=760,
         )
         if not subtotales.empty:
             evo_resultados = subtotales.melt(id_vars=["Concepto"], value_vars=sorted(meses_global), var_name="Mes", value_name="Importe")
             fig_res = px.line(evo_resultados, x="Mes", y="Importe", color="Concepto", markers=True, title="Evolución de resultados y subtotales")
+            fig_res.update_yaxes(tickformat=",.0f", tickprefix="$ ")
             aplicar_estilo_figura(fig_res, 420)
             st.plotly_chart(fig_res, use_container_width=True)
 
@@ -1439,8 +1508,8 @@ with tab_auditoria:
             Parcial_original=("Parcial", "sum"), Parcial_gestion=("Parcial_Gestion", "sum"), Movimientos=("Parcial", "size")
         )
         st.dataframe(
-            signos, use_container_width=True, hide_index=True, height=600,
-            column_config={"Parcial_original": st.column_config.NumberColumn(format="$ %.0f"), "Parcial_gestion": st.column_config.NumberColumn(format="$ %.0f")}
+            formatear_tabla(signos, moneda=["Parcial_original", "Parcial_gestion"], enteros=["Movimientos"]),
+            use_container_width=True, hide_index=True, height=600,
         )
     with aud_mov:
         buscar_nuevo = st.text_input("Buscar cuenta, proveedor, factura, detalle o rubro", key="buscar_movimientos_nuevo")
@@ -1453,11 +1522,13 @@ with tab_auditoria:
                 if col in df_global.columns:
                     mascara |= df_global[col].astype(str).str.lower().str.contains(texto, na=False, regex=False)
             resultado_mov = df_global[mascara].copy()
-            st.metric("Movimientos encontrados", len(resultado_mov))
+            st.metric("Movimientos encontrados", fmt_int(len(resultado_mov)))
             st.dataframe(
-                resultado_mov[[c for c in ["Fecha", "Mes", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Proveedor_detectado", "Factura_detectada", "Detalle", "des res", "Detalle 2", "Parcial_Gestion"] if c in resultado_mov.columns]].head(500),
+                formatear_tabla(
+                    resultado_mov[[c for c in ["Fecha", "Mes", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Proveedor_detectado", "Factura_detectada", "Detalle", "des res", "Detalle 2", "Parcial_Gestion"] if c in resultado_mov.columns]].head(500),
+                    moneda=["Parcial_Gestion"],
+                ),
                 use_container_width=True, hide_index=True, height=620,
-                column_config={"Parcial_Gestion": st.column_config.NumberColumn("Importe gestión", format="$ %.0f")}
             )
             st.download_button("Descargar búsqueda", resultado_mov.to_csv(index=False).encode("utf-8-sig"), "movimientos_filtrados.csv", "text/csv")
     with aud_pct:
@@ -1466,9 +1537,9 @@ with tab_auditoria:
             base_aud = df_global if mes_aud == "Todos" else df_global[df_global["Mes"] == mes_aud]
             sospechosos, pct_mostrar = auditar_imputacion_horizontal(base_aud)
             a1, a2, a3 = st.columns(3)
-            a1.metric("Renglones revisados", len(base_aud))
-            a2.metric("Superiores al 100%", len(sospechosos))
-            a3.metric("Máxima imputación", f"{sospechosos['Suma imputación %'].max():.1f}%" if not sospechosos.empty else "0%")
+            a1.metric("Renglones revisados", fmt_int(len(base_aud)))
+            a2.metric("Superiores al 100%", fmt_int(len(sospechosos)))
+            a3.metric("Máxima imputación", (f"{sospechosos['Suma imputación %'].max():.1f}%".replace(".", ",")) if not sospechosos.empty else "0%")
             if sospechosos.empty:
                 st.success("No se detectaron renglones cuya suma horizontal supere el 100%.")
             else:
