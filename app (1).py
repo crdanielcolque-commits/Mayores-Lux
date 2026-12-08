@@ -1088,9 +1088,6 @@ tab_resumen, tab_focos, tab_cuentas, tab_distribucion, tab_acciones, tab_resulta
     "🧭 Resumen", "🎯 Focos", "📒 Cuentas", "🔀 Distribución", "🤝 Proveedores y acciones", "📑 Resultados", "🛡️ Auditoría"
 ])
 
-# Contenedores de compatibilidad: preservan las vistas útiles existentes sin multiplicar pestañas principales.
-tab0 = tab_resumen
-
 # ---------- Nuevas vistas orientadas a decisiones ----------
 with tab_resumen:
     st.markdown('<div class="lux-section">Radar automático de cuentas</div>', unsafe_allow_html=True)
@@ -1291,1090 +1288,161 @@ with tab_distribucion:
             resumen_s1 = flujo_s1.groupby(["Tipo de asignación", "Centro destino"], as_index=False)["Importe"].sum().sort_values("Importe", ascending=False)
             st.dataframe(resumen_s1, use_container_width=True, hide_index=True, column_config={"Importe": st.column_config.NumberColumn(format="$ %.0f")})
 
-# Vistas históricas conservadas como aperturas secundarias dentro de la nueva navegación.
-with tab_focos:
-    tab1 = st.expander("Evolución y apertura por rubro", expanded=False)
-    tab2 = st.expander("Alertas automáticas históricas", expanded=False)
+# ---------- Proveedores y plan de acción ----------
 with tab_acciones:
-    tab4 = st.container()
-    tab3 = st.expander("Comité de reducción de gastos", expanded=False)
-    tab5 = st.expander("Detalle histórico por proveedor", expanded=False)
-with tab_distribucion:
-    tab6 = st.expander("Benchmark histórico entre sucursales", expanded=False)
-tab7 = tab_resultados
-with tab_cuentas:
-    tab8 = st.expander("Vista histórica de evolución por cuenta", expanded=False)
-with tab_auditoria:
-    tab9 = st.expander("Control de signos", expanded=False)
-    tab10 = st.expander("Buscador de movimientos", expanded=False)
-    tab11 = st.expander("Imputaciones horizontales superiores al 100%", expanded=False)
-    tab12 = st.expander("Diccionario y reglas del modelo", expanded=False)
-
-with tab0:
-    st.markdown("""
-    <div class="lux-hero">
-      <h2>Centro de decisión de gastos</h2>
-      <p>Una sola vista para entender qué cambió, dónde está el desvío, qué lo explica y cuál es la próxima acción recomendada.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    f1, f2, f3, f4 = st.columns([1.35, 1.2, 1.05, 1.05])
-    with f1:
-        centros_dir = st.multiselect(
-            "Centro de costo", centros_base,
-            default=default_centros(centros_base, "posventa"), key="dir_centros"
-        )
-    with f2:
-        grupos_dir = st.multiselect(
-            "Tipo de costo", ["Costos Controlables", "Costos No Controlables"],
-            default=["Costos Controlables", "Costos No Controlables"], key="dir_grupos"
-        )
-    with f3:
-        ventana_dir = st.selectbox(
-            "Período", ["Últimos 3 meses", "Últimos 6 meses", "Todo el período", "Selección manual"],
-            index=1, key="dir_ventana"
-        )
-    with f4:
-        escenario_ahorro = st.slider("Escenario selectivo", 3, 15, 5, 1, format="%d%%", key="dir_ahorro")
-
-    if ventana_dir == "Últimos 3 meses": meses_dir = meses_all[-3:]
-    elif ventana_dir == "Últimos 6 meses": meses_dir = meses_all[-6:]
-    elif ventana_dir == "Todo el período": meses_dir = meses_all
+    st.subheader("🤝 Proveedores y acciones concretas")
+    st.caption("Concentra gasto, recurrencia y capacidad de intervención. La recomendación distingue comprar menos, pagar menos, renegociar o controlar.")
+    if base_global.empty:
+        st.info("No hay datos para los filtros ejecutivos seleccionados.")
     else:
-        meses_dir = st.multiselect("Meses a comparar", meses_all, default=meses_all[-4:], key="dir_meses_manual")
-
-    base_dir = preparar_costos(df_filtrado, centros_dir, grupos_dir, meses_dir)
-
-    if not centros_dir:
-        st.warning("Seleccioná al menos un centro de costo.")
-    elif len(meses_dir) < 2:
-        st.warning("Seleccioná al menos dos meses para calcular desvíos.")
-    elif base_dir.empty:
-        st.info("No hay movimientos para los filtros seleccionados.")
-    else:
-        meses_dir_ord = sorted(base_dir["Mes"].dropna().unique())
-        mes_act, mes_ant = meses_dir_ord[-1], meses_dir_ord[-2]
-        total_act = base_dir.loc[base_dir["Mes"] == mes_act, "Importe_CC"].sum()
-        total_ant = base_dir.loc[base_dir["Mes"] == mes_ant, "Importe_CC"].sum()
-        var_total = total_act - total_ant
-        var_pct_total = var_total / abs(total_ant) if total_ant else np.nan
-        matriz_dir = construir_matriz_direccion(base_dir)
-        alertas_dir = matriz_dir[matriz_dir["Prioridad"] == "1 · Actuar"]
-        controlables_act = base_dir.loc[(base_dir["Mes"] == mes_act) & (base_dir["Grupo_PNL"] == "Costos Controlables"), "Importe_CC"].sum()
-        base_accionable = matriz_dir[matriz_dir["Controlabilidad"].isin(["Alta", "Media / negociable", "Media"])]
-        ahorro_escenario = base_accionable["Mes actual"].clip(lower=0).sum() * escenario_ahorro / 100
-        presiones = matriz_dir[matriz_dir["Variación $"] > 0].sort_values("Variación $", ascending=False)
-        mejoras = matriz_dir[matriz_dir["Variación $"] < 0].sort_values("Variación $")
-
-        tono_var = "mal" if var_total > 0 else "bien" if var_total < 0 else "neutro"
-        k1, k2, k3, k4, k5 = st.columns(5)
-        with k1: tarjeta_kpi(f"Gasto {mes_act}", fmt_money(total_act), f"{label_centros(centros_dir)} · {', '.join(grupos_dir)}")
-        with k2: tarjeta_kpi("Variación mensual", fmt_money(var_total), f"{fmt_pct(var_pct_total)} frente a {mes_ant}", tono_var)
-        with k3: tarjeta_kpi("Costos controlables", fmt_money(controlables_act), f"Participación {fmt_pct(controlables_act / total_act if total_act else np.nan)}")
-        with k4: tarjeta_kpi("Focos para actuar", str(len(alertas_dir)), "Desvíos altos y accionables", "mal" if len(alertas_dir) else "bien")
-        with k5: tarjeta_kpi(f"Escenario ahorro {escenario_ahorro}%", fmt_money(ahorro_escenario), "Simulación sobre gastos accionables", "alerta")
-
-        st.markdown('<div class="lux-section">Lectura ejecutiva</div>', unsafe_allow_html=True)
-        lectura = []
-        if var_total > 0:
-            lectura.append(f"El gasto **aumentó {fmt_money(var_total)} ({fmt_pct(var_pct_total)})** respecto de {mes_ant}.")
-        elif var_total < 0:
-            lectura.append(f"El gasto **bajó {fmt_money(abs(var_total))} ({fmt_pct(abs(var_pct_total))})** respecto de {mes_ant}; debe validarse si es ahorro real o diferimiento.")
-        else: lectura.append("El gasto se mantuvo sin variaciones relevantes frente al mes anterior.")
-        if not presiones.empty:
-            a = presiones.iloc[0]
-            lectura.append(f"La principal presión es **{a['Concepto_PNL']}**, con una suba de **{fmt_money(a['Variación $'])}**.")
-        if not mejoras.empty:
-            m = mejoras.iloc[0]
-            lectura.append(f"La principal mejora es **{m['Concepto_PNL']}**, con una baja de **{fmt_money(abs(m['Variación $']))}**.")
-        st.markdown(f'<div class="lux-note">{" ".join(lectura)}</div>', unsafe_allow_html=True)
-
-        st.markdown('<div class="lux-section">Evolución y explicación del último desvío</div>', unsafe_allow_html=True)
-        c1, c2 = st.columns([1.05, 1])
-        with c1:
-            evolucion = []
-            for centro in centros_dir:
-                col = f"{centro}_Gestion"
-                if col in df_filtrado.columns:
-                    tmp = df_filtrado[(df_filtrado["Mes"].isin(meses_dir_ord)) & (df_filtrado["Grupo_PNL"].isin(grupos_dir))].groupby("Mes", as_index=False)[col].sum()
-                    tmp["Centro"] = centro; tmp = tmp.rename(columns={col: "Importe"}); evolucion.append(tmp)
-            evo_dir = pd.concat(evolucion, ignore_index=True) if evolucion else pd.DataFrame()
-            if not evo_dir.empty:
-                fig_evo = px.line(evo_dir, x="Mes", y="Importe", color="Centro", markers=True,
-                                  color_discrete_sequence=["#0B6B3A", "#1F77B4", "#D98C10", "#7B61A8"],
-                                  title="Evolución mensual por centro de costo")
-                fig_evo.update_traces(line=dict(width=3), marker=dict(size=8))
-                fig_evo.update_yaxes(tickprefix="$ ", separatethousands=True)
-                aplicar_estilo_figura(fig_evo, 405); st.plotly_chart(fig_evo, use_container_width=True)
-        with c2:
-            puente = matriz_dir.dropna(subset=["Variación $"]).sort_values("Impacto_abs", ascending=False).head(12).copy()
-            puente = puente.sort_values("Variación $")
-            puente["Lectura"] = np.where(puente["Variación $"] > 0, "Aumenta gasto", "Reduce gasto")
-            puente["Etiqueta"] = puente["Variación $"].apply(fmt_money_short)
-            fig_puente = px.bar(
-                puente, x="Variación $", y="Concepto_PNL", orientation="h", color="Lectura", text="Etiqueta",
-                color_discrete_map={"Aumenta gasto":"#D64545", "Reduce gasto":"#1D8A55"},
-                title=f"Rubros que explican {mes_ant} → {mes_act}"
-            )
-            fig_puente.update_traces(textposition="outside", cliponaxis=False)
-            aplicar_estilo_figura(fig_puente, 405); st.plotly_chart(fig_puente, use_container_width=True)
-
-        st.markdown('<div class="lux-section">Mapa de atención: monto, variación y capacidad de acción</div>', unsafe_allow_html=True)
-        mapa = matriz_dir[matriz_dir["Mes actual"].abs() > 0].copy()
-        mapa["Gasto actual"] = mapa["Mes actual"].abs()
-        if not mapa.empty:
-            fig_mapa = px.scatter(
-                mapa, x="Var_pct_visual", y="Gasto actual", size="Tamaño", color="Prioridad",
-                hover_name="Concepto_PNL", hover_data={"Variación $":":,.0f", "Variación %":":.1%", "Promedio histórico":":,.0f", "Controlabilidad":True, "Hipótesis":True, "Acción recomendada":True, "Var_pct_visual":False, "Tamaño":False},
-                color_discrete_map={"1 · Actuar":"#C62828", "2 · Revisar":"#E38B16", "3 · Monitorear":"#607D8B", "4 · Validar mejora":"#16834B"},
-                title="Arriba y a la derecha: gasto alto que además crece"
-            )
-            fig_mapa.add_vline(x=0, line_dash="dash", line_color="#9BAAA1")
-            fig_mapa.update_xaxes(tickformat=".0%", title="Variación vs mes anterior (acotada a ±200%)")
-            fig_mapa.update_yaxes(tickprefix="$ ", title="Gasto actual")
-            aplicar_estilo_figura(fig_mapa, 455); st.plotly_chart(fig_mapa, use_container_width=True)
-
-        st.markdown('<div class="lux-section">Agenda priorizada de trabajo</div>', unsafe_allow_html=True)
-        plan = matriz_dir.copy().sort_values(["Prioridad", "Impacto_abs"], ascending=[True, False])
-        plan_mostrar = plan[["Prioridad", "Concepto_PNL", "Grupo_PNL", "Controlabilidad", "Mes anterior", "Mes actual", "Variación $", "Variación %", "Promedio histórico", "Desvío vs promedio", "Hipótesis", "Acción recomendada"]].head(20)
+        acciones_base = base_global.copy()
+        acciones_base["Proveedor_detectado"] = acciones_base["Proveedor_detectado"].fillna("PROVEEDOR NO IDENTIFICADO")
+        prov = acciones_base.groupby(["Proveedor_detectado", "Categoria_proveedor"], as_index=False).agg(
+            Gasto=("Importe_CC", "sum"),
+            Movimientos=("Importe_CC", "size"),
+            Meses=("Mes", "nunique"),
+            Cuentas=("Cuenta:", "nunique"),
+            Sucursales=("Sucursal", "nunique"),
+        )
+        prov["Participación"] = np.where(prov["Gasto"].abs().sum() > 0, prov["Gasto"].abs() / prov["Gasto"].abs().sum(), 0)
+        prov["Acción sugerida"] = np.select(
+            [
+                prov["Categoria_proveedor"].isin(["Toyota / terminal", "Sistemas / software"]),
+                prov["Movimientos"] >= prov["Movimientos"].quantile(.75),
+                prov["Sucursales"] > 1,
+                prov["Participación"] >= .05,
+            ],
+            [
+                "Validar contrato, alcance y uso; monitorear antes de recortar.",
+                "Comprar menos: revisar frecuencia, consumo, autorizaciones y pedidos repetidos.",
+                "Consolidar compras entre sucursales y negociar volumen.",
+                "Pagar menos: cotizar alternativas y renegociar tarifa/condiciones.",
+            ],
+            default="Revisar necesidad, precio, recurrencia y proveedor alternativo."
+        )
+        prov = prov.sort_values("Gasto", ascending=False)
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("Proveedores identificados", prov["Proveedor_detectado"].nunique())
+        p2.metric("Top 10 · concentración", fmt_pct(prov.head(10)["Participación"].sum()))
+        p3.metric("Proveedor principal", prov.iloc[0]["Proveedor_detectado"] if not prov.empty else "Sin datos")
+        p4.metric("Gasto proveedor principal", fmt_money(prov.iloc[0]["Gasto"] if not prov.empty else 0))
+        top_prov = prov.head(15).copy()
+        top_prov["Etiqueta"] = top_prov["Gasto"].apply(fmt_money_short)
+        fig_prov = px.bar(
+            top_prov.sort_values("Gasto"), x="Gasto", y="Proveedor_detectado", orientation="h",
+            color="Categoria_proveedor", text="Etiqueta", title="Proveedores con mayor representación"
+        )
+        preparar_para_labels(fig_prov)
+        aplicar_estilo_figura(fig_prov, 500)
+        st.plotly_chart(fig_prov, use_container_width=True)
         st.dataframe(
-            plan_mostrar, use_container_width=True, height=510, hide_index=True,
+            prov[["Proveedor_detectado", "Categoria_proveedor", "Gasto", "Participación", "Movimientos", "Meses", "Cuentas", "Sucursales", "Acción sugerida"]].head(60),
+            use_container_width=True, hide_index=True, height=500,
             column_config={
-                "Mes anterior": st.column_config.NumberColumn(format="$ %.0f"), "Mes actual": st.column_config.NumberColumn(format="$ %.0f"),
-                "Variación $": st.column_config.NumberColumn(format="$ %.0f"), "Variación %": st.column_config.NumberColumn(format="percent"),
-                "Promedio histórico": st.column_config.NumberColumn(format="$ %.0f"), "Desvío vs promedio": st.column_config.NumberColumn(format="$ %.0f"),
+                "Gasto": st.column_config.NumberColumn(format="$ %.0f"),
+                "Participación": st.column_config.NumberColumn(format="percent"),
             }
         )
-
-        st.markdown('<div class="lux-section">Explicar un desvío</div>', unsafe_allow_html=True)
-        opciones_dir = plan["Concepto_PNL"].dropna().tolist()
-        concepto_dir = st.selectbox("Seleccioná el rubro que querés explicar", opciones_dir, key="dir_concepto")
-        detalle_dir = base_dir[base_dir["Concepto_PNL"] == concepto_dir].copy()
-        if not detalle_dir.empty:
-            fila_dir = plan[plan["Concepto_PNL"] == concepto_dir].iloc[0]
-            st.markdown(f"""
-            <div class="lux-alert"><b>Diagnóstico inicial:</b> {fila_dir['Hipótesis']}<br>
-            <b>Próxima acción recomendada:</b> {fila_dir['Acción recomendada']}</div>
-            """, unsafe_allow_html=True)
-            d1, d2, d3 = st.columns(3)
-            with d1:
-                cuentas_d = detalle_dir.groupby("Nombre cuenta", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(8)
-                fig = px.bar(cuentas_d.sort_values("Importe_CC"), x="Importe_CC", y="Nombre cuenta", orientation="h", title="Cuentas que concentran el gasto", color_discrete_sequence=["#0B6B3A"])
-                aplicar_estilo_figura(fig, 340); st.plotly_chart(fig, use_container_width=True)
-            with d2:
-                prov_d = detalle_dir[detalle_dir.get("Confianza_proveedor", "Alta") == "Alta"] if "Confianza_proveedor" in detalle_dir.columns else detalle_dir
-                prov_d = prov_d.groupby("Proveedor_detectado", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(8)
-                fig = px.bar(prov_d.sort_values("Importe_CC"), x="Importe_CC", y="Proveedor_detectado", orientation="h", title="Proveedores/contrapartes", color_discrete_sequence=["#2D7FB8"])
-                aplicar_estilo_figura(fig, 340); st.plotly_chart(fig, use_container_width=True)
-            with d3:
-                suc_d = detalle_dir.groupby("Sucursal", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(8)
-                fig = px.bar(suc_d, x="Sucursal", y="Importe_CC", title="Dónde se registra", color_discrete_sequence=["#D98C10"])
-                fig.update_xaxes(tickangle=-30); aplicar_estilo_figura(fig, 340); st.plotly_chart(fig, use_container_width=True)
-
-            with st.expander("Ver movimientos que explican el rubro"):
-                mov_dir = detalle_dir.copy(); mov_dir["Impacto_abs"] = mov_dir["Importe_CC"].abs(); mov_dir = mov_dir.sort_values("Impacto_abs", ascending=False)
-                cols_dir = ["Mes", "Fecha", "Sucursal", "Cuenta:", "Nombre cuenta", "Proveedor_detectado", "Proveedor_fuente", "Confianza_proveedor", "Detalle", "des res", "Detalle 2", "Importe_CC"]
-                st.dataframe(mov_dir[[c for c in cols_dir if c in mov_dir.columns]].head(200), use_container_width=True, height=430, hide_index=True)
-
-with tab1:
-    st.subheader("🎯 Control de costos controlables y no controlables")
-    c1, c2, c3 = st.columns(3)
-    with c1: centros_sel = st.multiselect("Centro de costo / sector", centros_base, default=default_centros(centros_base, "repuestos"), key="centros_control")
-    with c2: grupos_sel = st.multiselect("Categoría de costos", ["Costos Controlables", "Costos No Controlables"], default=["Costos Controlables", "Costos No Controlables"])
-    with c3: modo = st.selectbox("Período", ["Últimos 2 meses", "Últimos 4 meses", "Selección manual"], index=1)
-    meses_sel = meses_all[-2:] if modo == "Últimos 2 meses" else meses_all[-4:] if modo == "Últimos 4 meses" else st.multiselect("Meses", meses_all, default=meses_all[-4:])
-    base = preparar_costos(df_filtrado, centros_sel, grupos_sel, meses_sel)
-    if base.empty: st.info("No hay datos para los filtros seleccionados.")
-    else:
-        meses = sorted(base["Mes"].unique()); mes_act = meses[-1]; mes_ant = meses[-2] if len(meses) >= 2 else None
-        total_act = base.loc[base["Mes"] == mes_act, "Importe_CC"].sum(); total_ant = base.loc[base["Mes"] == mes_ant, "Importe_CC"].sum() if mes_ant else np.nan
-        var = total_act - total_ant if mes_ant else np.nan; var_pct = var / abs(total_ant) if mes_ant and total_ant != 0 else np.nan
-        k1,k2,k3,k4 = st.columns(4); k1.metric("Sector", label_centros(centros_sel)); k2.metric(f"Costo {mes_act}", fmt_money(total_act)); k3.metric("Variación", fmt_money(var), fmt_pct(var_pct)); k4.metric("Semáforo", semaforo_variacion(var))
-        evo = base.groupby(["Mes", "Grupo_PNL"], as_index=False)["Importe_CC"].sum(); evo["Etiqueta"] = evo["Importe_CC"].apply(fmt_money_short)
-        fig = px.line(evo, x="Mes", y="Importe_CC", color="Grupo_PNL", markers=True, text="Etiqueta", title=f"Evolución mensual de costos - {label_centros(centros_sel)}")
-        fig.update_traces(textposition="top center"); fig.update_yaxes(rangemode="tozero"); st.plotly_chart(fig, use_container_width=True)
-        st.markdown("### Apertura por concepto")
-        piv = tabla_variaciones(base, ["Grupo_PNL", "Concepto_PNL"]); mostrar = piv.copy()
-        for col in ["Mes anterior", "Mes actual", "Variación $"]: mostrar[col] = mostrar[col].apply(fmt_money)
-        mostrar["Variación %"] = mostrar["Variación %"].apply(fmt_pct)
-        st.dataframe(mostrar[["Grupo_PNL","Concepto_PNL","Mes anterior","Mes actual","Variación $","Variación %","Semáforo","Severidad","Motivo severidad","Tipo evento"]], use_container_width=True, height=430)
-        st.markdown("### Principales variaciones")
-        top = piv.dropna(subset=["Variación $"]).head(12).copy(); top["Etiqueta"] = top["Variación $"].apply(fmt_money_short)
-        if not top.empty:
-            fig2 = px.bar(top, x="Variación $", y="Concepto_PNL", color="Semáforo", text="Etiqueta", orientation="h", title="Top variaciones vs mes anterior")
-            preparar_para_labels(fig2); st.plotly_chart(fig2, use_container_width=True)
-        st.markdown("### Insight ejecutivo")
-        aumentos = piv[piv["Variación $"] > 0].sort_values("Variación $", ascending=False); bajas = piv[piv["Variación $"] < 0].sort_values("Variación $", ascending=True); texto=[]
-        if not pd.isna(var): texto.append(("🔴 Los costos aumentaron" if var>0 else "🟢 Los costos bajaron" if var<0 else "🟡 No hubo variación relevante") + f" **{fmt_money(abs(var))}** vs el mes anterior (**{fmt_pct(var_pct)}**).")
-        if not aumentos.empty:
-            a=aumentos.iloc[0]; texto.append(f"Principal presión: **{a['Concepto_PNL']}**, suba de **{fmt_money(a['Variación $'])}**. Motivo: {a['Motivo severidad']}.")
-        if not bajas.empty:
-            b=bajas.iloc[0]; texto.append(f"Principal mejora: **{b['Concepto_PNL']}**, baja de **{fmt_money(abs(b['Variación $']))}**. Validar si es ahorro real o diferimiento.")
-        st.info(" ".join(texto))
-        st.markdown("### Movimientos que explican el desvío")
-        opciones = top["Concepto_PNL"].tolist() if not top.empty else sorted(base["Concepto_PNL"].unique())
-        concepto = st.selectbox("Concepto para revisar", opciones)
-        movs = base[base["Concepto_PNL"] == concepto].copy(); movs["Impacto_abs"] = movs["Importe_CC"].abs(); movs = movs.sort_values(["Mes", "Impacto_abs"], ascending=[False, False]); movs["Importe"] = movs["Importe_CC"].apply(fmt_money)
-        cols = ["Mes","Fecha","Sucursal","Proveedor_detectado","Factura_detectada","Nombre cuenta","Rubro_etiqueta","Detalle","des res","Detalle 2","Importe"]
-        st.dataframe(movs[[c for c in cols if c in movs.columns]].head(100), use_container_width=True, height=520)
-
-with tab2:
-    st.subheader("🚨 Alertas automáticas & motor de insights")
-    centros_a = st.multiselect("Centro de costo", centros_base, default=default_centros(centros_base, "posventa"), key="centros_alertas")
-    grupos_alerta = st.multiselect("Categorías", ["Costos Controlables", "Costos No Controlables"], default=["Costos Controlables", "Costos No Controlables"], key="grupos_alertas")
-    base_a = preparar_costos(df_filtrado, centros_a, grupos_alerta, meses_all[-4:])
-    if base_a.empty: st.info("No hay datos suficientes para alertas.")
-    else:
-        piv = tabla_variaciones(base_a, ["Grupo_PNL", "Concepto_PNL"]); alertas = piv[piv["Severidad"].isin(["🔴 Crítico", "🟠 Alto"])].copy()
-        k1,k2,k3 = st.columns(3); k1.metric("Alertas críticas/altas", len(alertas)); k2.metric("Mayor aumento", fmt_money(piv["Variación $"].max() if not piv.empty else 0)); k3.metric("Mayor mejora", fmt_money(piv["Variación $"].min() if not piv.empty else 0))
-        st.markdown("### Alertas priorizadas")
-        if alertas.empty: st.success("No se detectan alertas críticas o altas.")
-        else:
-            m=alertas.copy();
-            for col in ["Mes anterior", "Mes actual", "Variación $"]: m[col] = m[col].apply(fmt_money)
-            m["Variación %"] = m["Variación %"].apply(fmt_pct)
-            st.dataframe(m[["Severidad","Motivo severidad","Tipo evento","Grupo_PNL","Concepto_PNL","Mes anterior","Mes actual","Variación $","Variación %","Semáforo"]], use_container_width=True, height=360)
-        st.markdown("### Insights automáticos enriquecidos")
-        insights=[]
-        for _, r in piv[piv["Variación $"] > 0].sort_values("Variación $", ascending=False).head(3).iterrows():
-            prov_concepto = base_a[base_a["Concepto_PNL"] == r["Concepto_PNL"]].copy(); top_prov = prov_concepto.groupby("Proveedor_detectado", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False).head(1)
-            proveedor_txt = f" El proveedor con mayor participación es **{top_prov.iloc[0]['Proveedor_detectado']}** con **{fmt_money(top_prov.iloc[0]['Importe_CC'])}**." if not top_prov.empty else ""
-            insights.append(f"🔴 **{r['Concepto_PNL']}** aumenta **{fmt_money(r['Variación $'])}** y queda como **{r['Severidad']}**. **Hipótesis:** gasto extraordinario, ajuste de contrato o concentración puntual.{proveedor_txt} **Acción:** revisar movimientos, proveedor y recurrencia.")
-        for _, r in piv[piv["Variación $"] < 0].sort_values("Variación $", ascending=True).head(3).iterrows(): insights.append(f"🟢 **{r['Concepto_PNL']}** mejora **{fmt_money(abs(r['Variación $']))}**. Validar si es ahorro real o diferimiento de facturación.")
-        for i in insights: st.info(i)
-        if not insights: st.success("No se detectan insights relevantes con los filtros actuales.")
-
-with tab3:
-    st.subheader("💼 Comité de Reducción de Gastos")
-    st.caption("Vista ejecutiva para identificar rubros, sucursales y proveedores con mayor oportunidad de eficiencia.")
-
-    r1, r2, r3 = st.columns(3)
-    with r1:
-        centros_red = st.multiselect(
-            "Centro de costo",
-            centros_base,
-            default=default_centros(centros_base, "posventa"),
-            key="centros_reduccion"
-        )
-    with r2:
-        grupos_red = st.multiselect(
-            "Tipo de costo",
-            ["Costos Controlables", "Costos No Controlables"],
-            default=["Costos Controlables", "Costos No Controlables"],
-            key="grupos_reduccion"
-        )
-    with r3:
-        meses_red = st.multiselect(
-            "Meses a analizar",
-            meses_all,
-            default=meses_all[-4:],
-            key="meses_reduccion"
-        )
-
-    base_red = preparar_costos(df_filtrado, centros_red, grupos_red, meses_red)
-
-    if base_red.empty:
-        st.info("No hay datos para los filtros seleccionados.")
-    else:
-        meses_red_ord = sorted(base_red["Mes"].dropna().unique())
-        mes_act = meses_red_ord[-1]
-        mes_ant = meses_red_ord[-2] if len(meses_red_ord) >= 2 else None
-
-        total_gasto = base_red["Importe_CC"].sum()
-        total_actual = base_red.loc[base_red["Mes"] == mes_act, "Importe_CC"].sum()
-        total_anterior = base_red.loc[base_red["Mes"] == mes_ant, "Importe_CC"].sum() if mes_ant else np.nan
-        var_total = total_actual - total_anterior if mes_ant else np.nan
-        var_pct = var_total / abs(total_anterior) if mes_ant and total_anterior != 0 else np.nan
-
-        # Rubros y proveedores principales
-        por_concepto_total = base_red.groupby(["Grupo_PNL", "Concepto_PNL"], as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
-        por_proveedor_total = base_red.groupby(["Proveedor_detectado", "Categoria_proveedor"], as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
-        por_sucursal_total = base_red.groupby("Sucursal", as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
-
-        top_rubro = por_concepto_total.iloc[0]["Concepto_PNL"] if not por_concepto_total.empty else "Sin datos"
-        top_proveedor = por_proveedor_total.iloc[0]["Proveedor_detectado"] if not por_proveedor_total.empty else "Sin datos"
-        top_sucursal = por_sucursal_total.iloc[0]["Sucursal"] if not por_sucursal_total.empty else "Sin datos"
-
-        # Estimación simple de oportunidad: rubros controlables/negociables con mayor presión
-        reducibles_inmediatos = [
-            "Publicidad y Promoción", "Movilidad y Viáticos", "Útiles y materiales de oficina",
-            "Teléfonos e internet", "Serv. Limpieza", "Herramientas, materiales y fletes",
-            "Otros Gastos Fijos", "Gastos de Atención clientes", "Mantenimiento rodados y equipos",
-            "Mantenimiento Bienes de Uso", "Seguridad y vigilancia"
-        ]
-        negociables = ["Alquileres", "Honorarios profesionales", "Seguros", "Fuerza motriz, luz, agua y gas"]
-
-        matriz_base = tabla_variaciones(base_red, ["Grupo_PNL", "Concepto_PNL", "Concepto_PNL_base"])
-        matriz_base["Controlabilidad"] = np.select(
-            [
-                matriz_base["Concepto_PNL_base"].isin(reducibles_inmediatos),
-                matriz_base["Concepto_PNL_base"].isin(negociables),
-                matriz_base["Grupo_PNL"].eq("Costos No Controlables")
-            ],
-            ["Alta", "Media / negociable", "Baja"],
-            default="Media"
-        )
-        matriz_base["Acción sugerida"] = np.select(
-            [
-                matriz_base["Controlabilidad"].eq("Alta"),
-                matriz_base["Controlabilidad"].eq("Media / negociable"),
-                matriz_base["Controlabilidad"].eq("Baja")
-            ],
-            [
-                "Revisar consumo, necesidad y autorización del gasto",
-                "Renegociar contrato / validar condiciones",
-                "Monitorear, validar imputación y buscar optimización indirecta"
-            ],
-            default="Analizar caso puntual"
-        )
-        matriz_base["Ahorro potencial 10%"] = np.where(
-            matriz_base["Controlabilidad"].isin(["Alta", "Media", "Media / negociable"]),
-            matriz_base["Mes actual"].abs() * 0.10,
-            0
-        )
-        ahorro_potencial = matriz_base["Ahorro potencial 10%"].sum()
-
-        k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Gasto analizado", fmt_money(total_gasto))
-        k2.metric(f"Gasto {mes_act}", fmt_money(total_actual))
-        k3.metric("Variación vs mes anterior", fmt_money(var_total), fmt_pct(var_pct))
-        k4.metric("Ahorro potencial 10%", fmt_money(ahorro_potencial))
-        k5.metric("Sucursal foco", top_sucursal)
-
-        st.markdown("### 1. Mapa ejecutivo de oportunidad")
-        matriz = matriz_base.copy()
-        matriz["Prioridad"] = np.select(
-            [
-                matriz["Severidad"].isin(["🔴 Crítico", "🟠 Alto"]) & matriz["Controlabilidad"].isin(["Alta", "Media", "Media / negociable"]),
-                matriz["Severidad"].isin(["🟡 Medio"]) & matriz["Controlabilidad"].isin(["Alta", "Media", "Media / negociable"]),
-                matriz["Controlabilidad"].eq("Baja")
-            ],
-            ["🔴 Prioridad alta", "🟡 Prioridad media", "⚪ Baja controlabilidad"],
-            default="🟢 Monitorear"
-        )
-
-        matriz_mostrar = matriz.copy()
-        for col in ["Mes anterior", "Mes actual", "Variación $", "Ahorro potencial 10%"]:
-            matriz_mostrar[col] = matriz_mostrar[col].apply(fmt_money)
-        matriz_mostrar["Variación %"] = matriz_mostrar["Variación %"].apply(fmt_pct)
-
+        proveedor_sel = st.selectbox("Proveedor para revisar", prov["Proveedor_detectado"].tolist(), key="proveedor_accion_nuevo")
+        mov_prov = acciones_base[acciones_base["Proveedor_detectado"] == proveedor_sel].copy()
+        por_cuenta = mov_prov.groupby(["Cuenta:", "Nombre cuenta", "Rubro_etiqueta"], as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
+        st.markdown("#### Cuentas y movimientos relacionados")
+        st.dataframe(por_cuenta.head(30), use_container_width=True, hide_index=True, column_config={"Importe_CC": st.column_config.NumberColumn("Importe", format="$ %.0f")})
+        mov_prov["Impacto_abs"] = mov_prov["Importe_CC"].abs()
         st.dataframe(
-            matriz_mostrar[[
-                "Prioridad", "Grupo_PNL", "Concepto_PNL", "Controlabilidad",
-                "Mes anterior", "Mes actual", "Variación $", "Variación %",
-                "Ahorro potencial 10%", "Severidad", "Motivo severidad", "Acción sugerida"
-            ]],
-            use_container_width=True,
-            height=430
+            mov_prov.sort_values("Impacto_abs", ascending=False)[[c for c in ["Mes", "Fecha", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Detalle", "des res", "Detalle 2", "Importe_CC"] if c in mov_prov.columns]].head(150),
+            use_container_width=True, hide_index=True, height=430,
+            column_config={"Importe_CC": st.column_config.NumberColumn("Importe", format="$ %.0f")}
         )
 
-        st.markdown("### 2. Rubros con mayor consumo y presión")
-        top_rubros = matriz.sort_values("Mes actual", ascending=False).head(12).copy()
-        top_rubros["Etiqueta"] = top_rubros["Mes actual"].apply(fmt_money_short)
-        fig_r = px.bar(
-            top_rubros,
-            x="Mes actual",
-            y="Concepto_PNL",
-            color="Grupo_PNL",
-            text="Etiqueta",
-            orientation="h",
-            title="Rubros con mayor gasto actual"
-        )
-        preparar_para_labels(fig_r)
-        st.plotly_chart(fig_r, use_container_width=True)
-
-        st.markdown("### 3. Proveedores con mayor representación")
-        top_prov = por_proveedor_total.head(15).copy()
-        top_prov["Participación"] = np.where(total_gasto != 0, top_prov["Importe_CC"] / abs(total_gasto), 0)
-        top_prov["Importe"] = top_prov["Importe_CC"].apply(fmt_money)
-        top_prov["Participación %"] = top_prov["Participación"].apply(fmt_pct)
-        top_prov["Etiqueta"] = top_prov["Importe_CC"].apply(fmt_money_short)
-        orden_proveedores_red = ordenar_categorias_por_total(top_prov, "Proveedor_detectado", "Importe_CC")
-        fig_p = px.bar(
-            top_prov,
-            x="Importe_CC",
-            y="Proveedor_detectado",
-            color="Categoria_proveedor",
-            text="Etiqueta",
-            orientation="h",
-            title="Top proveedores por gasto total analizado",
-            category_orders={"Proveedor_detectado": orden_proveedores_red[::-1]}
-        )
-        preparar_para_labels(fig_p)
-        st.plotly_chart(fig_p, use_container_width=True)
-        st.dataframe(top_prov[["Proveedor_detectado", "Categoria_proveedor", "Importe", "Participación %"]], use_container_width=True, height=360)
-
-        st.markdown("### 4. Apertura por sucursal")
-        suc_concepto = base_red.groupby(["Sucursal", "Concepto_PNL"], as_index=False)["Importe_CC"].sum()
-        heat_suc = suc_concepto.pivot_table(index="Concepto_PNL", columns="Sucursal", values="Importe_CC", aggfunc="sum", fill_value=0)
-        st.dataframe(styled_heatmap_percent(heat_suc), use_container_width=True, height=420)
-
-        st.markdown("### 5. Plan de acción sugerido para comité")
-        acciones = matriz[matriz["Prioridad"].isin(["🔴 Prioridad alta", "🟡 Prioridad media"])].copy()
-        acciones = acciones.sort_values(["Prioridad", "Ahorro potencial 10%"], ascending=[True, False]).head(15)
-        acciones_m = acciones.copy()
-        for col in ["Mes actual", "Variación $", "Ahorro potencial 10%"]:
-            acciones_m[col] = acciones_m[col].apply(fmt_money)
-        acciones_m["Variación %"] = acciones_m["Variación %"].apply(fmt_pct)
-        st.dataframe(
-            acciones_m[[
-                "Prioridad", "Concepto_PNL", "Grupo_PNL", "Controlabilidad", "Mes actual",
-                "Variación $", "Variación %", "Ahorro potencial 10%", "Acción sugerida"
-            ]],
-            use_container_width=True,
-            height=360
-        )
-
-        st.markdown("### 6. Insight para presentar a dirección")
-        insight = []
-        if not pd.isna(var_total):
-            if var_total > 0:
-                insight.append(f"🔴 En **{label_centros(centros_red)}**, el gasto aumentó **{fmt_money(var_total)}** versus el mes anterior (**{fmt_pct(var_pct)}**).")
-            elif var_total < 0:
-                insight.append(f"🟢 En **{label_centros(centros_red)}**, el gasto bajó **{fmt_money(abs(var_total))}** versus el mes anterior (**{fmt_pct(var_pct)}**).")
-        insight.append(f"El rubro de mayor consumo es **{top_rubro}** y el proveedor con mayor representación es **{top_proveedor}**.")
-        if ahorro_potencial > 0:
-            insight.append(f"Si se trabajara una reducción selectiva del 10% sobre rubros controlables/negociables, el ahorro potencial estimado sería de **{fmt_money(ahorro_potencial)}** para el período analizado.")
-        insight.append("La recomendación no es aplicar un recorte lineal, sino priorizar rubros con alta controlabilidad, alta severidad y concentración por proveedor/sucursal.")
-        st.info(" ".join(insight))
-
-        st.markdown("### 7. Drilldown de rubro/proveedor")
-        coldr1, coldr2 = st.columns(2)
-        with coldr1:
-            rubro_sel = st.selectbox("Rubro para revisar", sorted(base_red["Concepto_PNL"].dropna().unique()), key="rubro_reduccion")
-        with coldr2:
-            provs_rubro = sorted(base_red.loc[base_red["Concepto_PNL"] == rubro_sel, "Proveedor_detectado"].dropna().unique())
-            prov_sel = st.selectbox("Proveedor", ["Todos"] + provs_rubro, key="prov_reduccion")
-        mov_red = base_red[base_red["Concepto_PNL"] == rubro_sel].copy()
-        if prov_sel != "Todos":
-            mov_red = mov_red[mov_red["Proveedor_detectado"] == prov_sel]
-        mov_red["Importe"] = mov_red["Importe_CC"].apply(fmt_money)
-        mov_red["Impacto_abs"] = mov_red["Importe_CC"].abs()
-        mov_red = mov_red.sort_values("Impacto_abs", ascending=False)
-        cols_red = [
-            "Mes", "Fecha", "Sucursal", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta",
-            "Concepto_PNL", "Proveedor_detectado", "Factura_detectada",
-            "Detalle", "des res", "Detalle 2", "Importe"
-        ]
-        st.dataframe(mov_red[[c for c in cols_red if c in mov_red.columns]].head(200), use_container_width=True, height=520)
-
-
-
-with tab4:
-    st.subheader("💰 Oportunidades de Ahorro")
-    st.caption("Vista ejecutiva para separar gasto alto de gasto accionable y priorizar acciones concretas de reducción.")
-
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        centros_opp = st.multiselect(
-            "Centro de costo",
-            centros_base,
-            default=default_centros(centros_base, "posventa"),
-            key="centros_oportunidades"
-        )
-    with col2:
-        grupos_opp = st.multiselect(
-            "Tipo de costo",
-            ["Costos Controlables", "Costos No Controlables"],
-            default=["Costos Controlables", "Costos No Controlables"],
-            key="grupos_oportunidades"
-        )
-    with col3:
-        meses_opp = st.multiselect(
-            "Meses a analizar",
-            meses_all,
-            default=meses_all[-4:],
-            key="meses_oportunidades"
-        )
-
-    base_opp = preparar_costos(df_filtrado, centros_opp, grupos_opp, meses_opp)
-
-    if base_opp.empty:
-        st.info("No hay datos para los filtros seleccionados.")
+# ---------- Resultados ----------
+with tab_resultados:
+    st.subheader("📑 Resultados y estructura mensual")
+    st.caption("Cuenta de resultados reconstruida desde los mayores para los centros y meses de los filtros ejecutivos.")
+    if not centros_global or not meses_global:
+        st.warning("Seleccioná al menos un centro de costo y un mes.")
     else:
-        st.markdown("### 1. Reglas de accionabilidad")
-        st.caption("El objetivo no es mirar solo el gasto más alto, sino separar lo no negociable de lo realmente trabajable.")
-
-        proveedores_baja = ["ROQUE JUAN LOZANO", "TOYOTA ENTINA", "TOYOTA ARGENTINA", "OVERSOFT"]
-        categorias_baja = ["Toyota / terminal", "Sistemas / software", "Alquileres"]
-        conceptos_baja = ["Alquileres", "Recupero de Gastos Toyota", "Amortizaciones"]
-        conceptos_media = [
-            "Fuerza motriz, luz, agua y gas", "Seguridad y vigilancia", "Honorarios profesionales",
-            "Seguros", "Impuestos", "Impuestos y tasas", "Teléfonos e internet"
-        ]
-        conceptos_alta = [
-            "Publicidad y Promoción", "Movilidad y Viáticos", "Útiles y materiales de oficina",
-            "Serv. Limpieza", "Herramientas, materiales y fletes", "Otros Gastos Fijos",
-            "Gastos de Atención clientes", "Mantenimiento rodados y equipos",
-            "Mantenimiento Bienes de Uso", "Preparación y entrega", "Servicios gratuitos y Cargos internos"
-        ]
-
-        base_opp["Proveedor_detectado"] = base_opp["Proveedor_detectado"].fillna("SIN IDENTIFICAR")
-        base_opp["Categoria_proveedor"] = base_opp["Categoria_proveedor"].fillna("Otros / no clasificado")
-
-        def clasificar_accionabilidad(row):
-            proveedor = str(row.get("Proveedor_detectado", "")).upper()
-            concepto = str(row.get("Concepto_PNL_base", ""))
-            categoria = str(row.get("Categoria_proveedor", ""))
-            if any(p in proveedor for p in proveedores_baja) or categoria in categorias_baja or concepto in conceptos_baja:
-                return "Baja"
-            if concepto in conceptos_alta:
-                return "Alta"
-            if concepto in conceptos_media:
-                return "Media"
-            if row.get("Grupo_PNL") == "Costos Controlables":
-                return "Media"
-            return "Baja"
-
-        def accion_sugerida(row):
-            acc = row.get("Accionabilidad", "")
-            concepto = str(row.get("Concepto_PNL_base", ""))
-            categoria = str(row.get("Categoria_proveedor", ""))
-            if acc == "Alta":
-                if "Publicidad" in concepto:
-                    return "Revisar pauta, objetivo, ROAS y necesidad del gasto."
-                if "Viáticos" in concepto or "Movilidad" in concepto:
-                    return "Definir política de autorización, topes y rendición por motivo."
-                if "Limpieza" in concepto or categoria == "Limpieza / seguridad":
-                    return "Cotizar alternativa, renegociar frecuencia y alcance del servicio."
-                if "Herramientas" in concepto or "Útiles" in concepto:
-                    return "Centralizar compras, consolidar pedidos y comparar proveedores."
-                return "Revisar necesidad, autorización, frecuencia y proveedor alternativo."
-            if acc == "Media":
-                if "energ" in concepto.lower() or "luz" in concepto.lower():
-                    return "Continuar plan LED/interruptores y medir consumo por sede."
-                if "Seguridad" in concepto:
-                    return "Revisar dotación, horarios cubiertos y condiciones contractuales."
-                if "Honorarios" in concepto:
-                    return "Validar alcance, duplicidades y posibilidad de fee fijo."
-                return "Renegociar condiciones, validar contrato y controlar recurrencia."
-            return "Baja acción directa: monitorear, validar imputación y evitar crecimiento no justificado."
-
-        base_opp["Accionabilidad"] = base_opp.apply(clasificar_accionabilidad, axis=1)
-        base_opp["% ahorro estimado"] = np.select(
-            [base_opp["Accionabilidad"].eq("Alta"), base_opp["Accionabilidad"].eq("Media")],
-            [0.10, 0.05],
-            default=0.00
-        )
-        base_opp["Ahorro potencial"] = base_opp["Importe_CC"].abs() * base_opp["% ahorro estimado"]
-
-        excluir_baja = st.checkbox(
-            "Excluir del análisis principal proveedores/rubros de baja accionabilidad: Roque Lozano, Toyota, Oversoft, alquileres y licencias",
-            value=True,
-            key="excluir_baja_oportunidades"
-        )
-        base_acc = base_opp[base_opp["Accionabilidad"].ne("Baja")].copy() if excluir_baja else base_opp.copy()
-
-        total_gasto = base_opp["Importe_CC"].sum()
-        gasto_accionable = base_acc["Importe_CC"].sum()
-        ahorro_potencial = base_acc["Ahorro potencial"].sum()
-        pct_accionable = gasto_accionable / total_gasto if total_gasto else np.nan
-
-        k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Gasto total analizado", fmt_money(total_gasto))
-        k2.metric("Gasto accionable", fmt_money(gasto_accionable), fmt_pct(pct_accionable))
-        k3.metric("Ahorro potencial estimado", fmt_money(ahorro_potencial))
-        k4.metric("Proveedores accionables", base_acc["Proveedor_detectado"].nunique())
-        k5.metric("Rubros accionables", base_acc["Concepto_PNL"].nunique())
-
-        st.info(
-            "Lectura ejecutiva: este tab separa gastos estructurales o poco negociables de los gastos con margen real de gestión. "
-            "La estimación es conservadora: 10% sobre gastos de alta accionabilidad y 5% sobre gastos de accionabilidad media."
-        )
-
-        if base_acc.empty:
-            st.warning("Con la exclusión activa no quedan gastos accionables para analizar. Desactivá el check para ver todo el gasto.")
-        else:
-            st.markdown("### 2. Ranking de oportunidades por rubro")
-            rubros = base_acc.groupby(["Grupo_PNL", "Concepto_PNL", "Accionabilidad"], as_index=False).agg(
-                Gasto=("Importe_CC", "sum"),
-                Ahorro_potencial=("Ahorro potencial", "sum"),
-                Movimientos=("Importe_CC", "count"),
-                Proveedores=("Proveedor_detectado", "nunique")
-            ).sort_values("Ahorro_potencial", ascending=False)
-            rubros["Etiqueta"] = rubros["Ahorro_potencial"].apply(fmt_money_short)
-            fig = px.bar(
-                rubros.head(15),
-                x="Ahorro_potencial",
-                y="Concepto_PNL",
-                color="Accionabilidad",
-                text="Etiqueta",
-                orientation="h",
-                title="Top rubros por ahorro potencial estimado"
-            )
-            preparar_para_labels(fig)
-            st.plotly_chart(fig, use_container_width=True)
-            rubros_m = rubros.copy()
-            rubros_m["Gasto"] = rubros_m["Gasto"].apply(fmt_money)
-            rubros_m["Ahorro_potencial"] = rubros_m["Ahorro_potencial"].apply(fmt_money)
-            st.dataframe(
-                rubros_m[["Grupo_PNL", "Concepto_PNL", "Accionabilidad", "Gasto", "Ahorro_potencial", "Movimientos", "Proveedores"]],
-                use_container_width=True,
-                height=380
-            )
-
-            st.markdown("### 3. Proveedores trabajables: gasto, recurrencia y oportunidad")
-            prov = base_acc.groupby(["Proveedor_detectado", "Categoria_proveedor", "Accionabilidad"], as_index=False).agg(
-                Gasto=("Importe_CC", "sum"),
-                Ahorro_potencial=("Ahorro potencial", "sum"),
-                Movimientos=("Importe_CC", "count"),
-                Meses_con_gasto=("Mes", "nunique"),
-                Sucursales=("Sucursal", "nunique")
-            )
-            prov["Recurrencia"] = np.where(prov["Meses_con_gasto"] >= 3, "🔁 Recurrente", np.where(prov["Meses_con_gasto"] == 2, "🟡 Intermitente", "⚠️ Puntual"))
-            prov = prov.sort_values("Ahorro_potencial", ascending=False)
-            prov["Etiqueta"] = prov["Ahorro_potencial"].apply(fmt_money_short)
-            fig2 = px.bar(
-                prov.head(20),
-                x="Ahorro_potencial",
-                y="Proveedor_detectado",
-                color="Recurrencia",
-                text="Etiqueta",
-                orientation="h",
-                title="Top proveedores trabajables por ahorro potencial"
-            )
-            preparar_para_labels(fig2)
-            st.plotly_chart(fig2, use_container_width=True)
-            prov_m = prov.copy()
-            prov_m["Gasto"] = prov_m["Gasto"].apply(fmt_money)
-            prov_m["Ahorro_potencial"] = prov_m["Ahorro_potencial"].apply(fmt_money)
-            st.dataframe(
-                prov_m[["Proveedor_detectado", "Categoria_proveedor", "Accionabilidad", "Recurrencia", "Gasto", "Ahorro_potencial", "Movimientos", "Meses_con_gasto", "Sucursales"]].head(50),
-                use_container_width=True,
-                height=430
-            )
-
-            st.markdown("### 4. Pareto de proveedores accionables")
-            pareto = prov[["Proveedor_detectado", "Gasto"]].copy().sort_values("Gasto", ascending=False)
-            pareto["% gasto"] = pareto["Gasto"] / pareto["Gasto"].sum() if pareto["Gasto"].sum() else 0
-            pareto["% acumulado"] = pareto["% gasto"].cumsum()
-            pareto["Gasto"] = pareto["Gasto"].apply(fmt_money)
-            pareto["% gasto"] = pareto["% gasto"].apply(fmt_pct)
-            pareto["% acumulado"] = pareto["% acumulado"].apply(fmt_pct)
-            st.dataframe(pareto.head(30), use_container_width=True, height=360)
-
-            st.markdown("### 5. Oportunidad por sucursal")
-            suc = base_acc.groupby("Sucursal", as_index=False).agg(
-                Gasto=("Importe_CC", "sum"),
-                Ahorro_potencial=("Ahorro potencial", "sum"),
-                Proveedores=("Proveedor_detectado", "nunique"),
-                Movimientos=("Importe_CC", "count")
-            ).sort_values("Ahorro_potencial", ascending=False)
-            suc["Etiqueta"] = suc["Ahorro_potencial"].apply(fmt_money_short)
-            fig3 = px.bar(suc, x="Sucursal", y="Ahorro_potencial", text="Etiqueta", title="Ahorro potencial estimado por sucursal")
-            preparar_para_labels(fig3)
-            st.plotly_chart(fig3, use_container_width=True)
-            suc_m = suc.copy()
-            suc_m["Gasto"] = suc_m["Gasto"].apply(fmt_money)
-            suc_m["Ahorro_potencial"] = suc_m["Ahorro_potencial"].apply(fmt_money)
-            st.dataframe(suc_m[["Sucursal", "Gasto", "Ahorro_potencial", "Proveedores", "Movimientos"]], use_container_width=True)
-
-            st.markdown("### 6. Plan de acción sugerido para dirección")
-            acciones = base_acc.groupby(["Concepto_PNL", "Proveedor_detectado", "Sucursal", "Accionabilidad", "Categoria_proveedor"], as_index=False).agg(
-                Gasto=("Importe_CC", "sum"),
-                Ahorro_potencial=("Ahorro potencial", "sum"),
-                Movimientos=("Importe_CC", "count"),
-                Meses_con_gasto=("Mes", "nunique")
-            )
-            acciones["Acción sugerida"] = acciones.apply(accion_sugerida, axis=1)
-            acciones["Prioridad"] = np.select(
-                [acciones["Ahorro_potencial"] >= 1_000_000, acciones["Ahorro_potencial"] >= 300_000],
-                ["🔴 Alta", "🟠 Media"],
-                default="🟡 Monitorear"
-            )
-            acciones = acciones.sort_values(["Ahorro_potencial", "Gasto"], ascending=False)
-            acciones_m = acciones.copy()
-            acciones_m["Gasto"] = acciones_m["Gasto"].apply(fmt_money)
-            acciones_m["Ahorro_potencial"] = acciones_m["Ahorro_potencial"].apply(fmt_money)
-            st.dataframe(
-                acciones_m[["Prioridad", "Concepto_PNL", "Proveedor_detectado", "Sucursal", "Accionabilidad", "Gasto", "Ahorro_potencial", "Movimientos", "Meses_con_gasto", "Acción sugerida"]].head(80),
-                use_container_width=True,
-                height=520
-            )
-
-            st.markdown("### 7. Insight para presentar")
-            if not acciones.empty and not suc.empty and not rubros.empty:
-                top_accion = acciones.iloc[0]
-                top_suc = suc.iloc[0]
-                top_rubro = rubros.iloc[0]
-                st.info(
-                    f"🧠 El mayor potencial de gestión no necesariamente está en el gasto más grande, sino en el gasto accionable. "
-                    f"Con los filtros actuales se identifica un ahorro potencial estimado de **{fmt_money(ahorro_potencial)}**. "
-                    f"El rubro con mayor oportunidad es **{top_rubro['Concepto_PNL']}** y la principal acción puntual aparece en **{top_accion['Proveedor_detectado']} / {top_accion['Sucursal']}**, "
-                    f"con una oportunidad estimada de **{fmt_money(top_accion['Ahorro_potencial'])}**. "
-                    f"La sucursal donde conviene empezar es **{top_suc['Sucursal']}**."
-                )
-
-            st.download_button(
-                "⬇️ Descargar plan de oportunidades",
-                data=acciones.to_csv(index=False).encode("utf-8-sig"),
-                file_name="plan_oportunidades_ahorro.csv",
-                mime="text/csv"
-            )
-
-with tab5:
-    st.subheader("🏭 Análisis de proveedores")
-    p1,p2,p3=st.columns(3)
-    with p1: centros_p=st.multiselect("Centro de costo", centros_base, default=default_centros(centros_base,"repuestos"), key="centros_prov")
-    with p2: grupos_p=st.multiselect("Categoría", ["Costos Controlables", "Costos No Controlables"], default=["Costos Controlables", "Costos No Controlables"], key="grupo_prov")
-    with p3: meses_p=st.multiselect("Meses", meses_all, default=meses_all[-4:], key="meses_prov")
-    base_p=preparar_costos(df_filtrado, centros_p, grupos_p, meses_p)
-    if base_p.empty: st.info("No hay datos para proveedores.")
-    else:
-        prov_mes=base_p.groupby(["Mes","Proveedor_detectado","Categoria_proveedor"], as_index=False)["Importe_CC"].sum()
-        ranking_total=prov_mes.groupby(["Proveedor_detectado","Categoria_proveedor"], as_index=False)["Importe_CC"].sum().sort_values("Importe_CC", ascending=False)
-        stacked=prov_mes[prov_mes["Proveedor_detectado"].isin(ranking_total.head(15)["Proveedor_detectado"].tolist())].copy(); stacked["Etiqueta"]=stacked.apply(lambda r:f"{r['Mes']}: {fmt_money_short(r['Importe_CC'])}", axis=1)
-        st.markdown("### Top proveedores por costo — apertura mensual")
-        orden_proveedores = ordenar_categorias_por_total(stacked, "Proveedor_detectado", "Importe_CC")
-        fig=px.bar(
-            stacked,
-            x="Proveedor_detectado",
-            y="Importe_CC",
-            color="Mes",
-            text="Etiqueta",
-            title=f"Top proveedores por gasto, dividido por mes - {label_centros(centros_p)}",
-            category_orders={"Proveedor_detectado": orden_proveedores}
-        )
-        fig.update_layout(xaxis_tickangle=-45)
-        fig.update_traces(textposition="inside",insidetextanchor="middle")
-        st.plotly_chart(fig,use_container_width=True)
-        st.markdown("### Tabla mensual por proveedor")
-        tabla=prov_mes.pivot_table(index=["Proveedor_detectado","Categoria_proveedor"],columns="Mes",values="Importe_CC",aggfunc="sum",fill_value=0).reset_index(); meses_cols=sorted([c for c in tabla.columns if c not in ["Proveedor_detectado","Categoria_proveedor"]])
-        tabla["Total"]=tabla[meses_cols].sum(axis=1); tabla["Promedio mensual"]=tabla[meses_cols].mean(axis=1); tabla["Mes pico"]=tabla[meses_cols].idxmax(axis=1); tabla["Importe mes pico"]=tabla[meses_cols].max(axis=1); tabla["% concentración pico"]=np.where(tabla["Total"].abs()>0,tabla["Importe mes pico"]/tabla["Total"].abs(),0); tabla=tabla.sort_values("Total",ascending=False)
-        tm=tabla.copy();
-        for m in meses_cols: tm[m]=tm[m].apply(fmt_money)
-        for c in ["Total","Promedio mensual","Importe mes pico"]: tm[c]=tm[c].apply(fmt_money)
-        tm["% concentración pico"]=tm["% concentración pico"].apply(fmt_pct)
-        st.dataframe(tm[["Proveedor_detectado","Categoria_proveedor"]+meses_cols+["Total","Promedio mensual","Mes pico","Importe mes pico","% concentración pico"]].head(50), use_container_width=True, height=430)
-        st.markdown("### Proveedores que más crecieron")
-        pivp=tabla_variaciones(base_p,["Proveedor_detectado","Categoria_proveedor"]); crec=pivp.dropna(subset=["Variación $"]).sort_values("Variación $",ascending=False).head(30); cm=crec.copy()
-        for col in ["Mes anterior","Mes actual","Variación $"]: cm[col]=cm[col].apply(fmt_money)
-        cm["Variación %"]=cm["Variación %"].apply(fmt_pct)
-        st.dataframe(cm[["Proveedor_detectado","Categoria_proveedor","Mes anterior","Mes actual","Variación $","Variación %","Severidad","Motivo severidad","Tipo evento"]], use_container_width=True, height=420)
-        st.markdown("### Evolución acumulada Top 10 proveedores")
-        evo=prov_mes[prov_mes["Proveedor_detectado"].isin(ranking_total.head(10)["Proveedor_detectado"].tolist())].copy().sort_values(["Proveedor_detectado","Mes"]); evo["Acumulado"]=evo.groupby("Proveedor_detectado")["Importe_CC"].cumsum(); evo["Etiqueta"]=evo["Acumulado"].apply(fmt_money_short)
-        fig2=px.line(evo,x="Mes",y="Acumulado",color="Proveedor_detectado",markers=True,text="Etiqueta",title="Evolución acumulada por proveedor"); fig2.update_traces(textposition="top center"); fig2.update_yaxes(rangemode="tozero"); st.plotly_chart(fig2,use_container_width=True)
-        st.markdown("### Movimientos por proveedor")
-        if "busqueda_proveedor" not in st.session_state: st.session_state["busqueda_proveedor"]=""
-        colb1,colb2=st.columns([4,1])
-        with colb1: busqueda=st.text_input("Buscar proveedor", key="busqueda_proveedor")
-        with colb2:
-            if st.button("Limpiar búsqueda"): st.session_state["busqueda_proveedor"]=""; st.rerun()
-        proveedores=sorted(base_p["Proveedor_detectado"].dropna().unique()); filtrados=[p for p in proveedores if busqueda.upper() in p.upper()] if busqueda else proveedores
-        if filtrados:
-            ps=st.selectbox("Proveedor",filtrados); mov=base_p[base_p["Proveedor_detectado"]==ps].copy(); mov["Impacto_abs"]=mov["Importe_CC"].abs(); mov=mov.sort_values("Impacto_abs",ascending=False); mov["Importe"]=mov["Importe_CC"].apply(fmt_money)
-            cols=["Mes","Fecha","Sucursal","Factura_detectada","Proveedor_detectado","Categoria_proveedor","Rubro_etiqueta","Concepto_PNL","Detalle","des res","Detalle 2","Importe"]
-            st.dataframe(mov[[c for c in cols if c in mov.columns]].head(150), use_container_width=True, height=520)
-
-with tab6:
-    st.subheader("🏢 Benchmark de costos entre sucursales")
-    centros_b=st.multiselect("Centro de costo", centros_base, default=default_centros(centros_base,"repuestos"), key="centros_bench")
-    grupos_b=st.multiselect("Categoría", ["Costos Controlables","Costos No Controlables"], default=["Costos Controlables"], key="grupo_bench")
-    meses_b=st.multiselect("Meses", meses_all, default=meses_all[-4:], key="mes_bench")
-    base_b=preparar_costos(df_filtrado, centros_b, grupos_b, meses_b)
-    if base_b.empty: st.info("No hay datos para benchmark.")
-    else:
-        bench=base_b.groupby(["Sucursal","Grupo_PNL","Concepto_PNL"], as_index=False)["Importe_CC"].sum(); total_suc=base_b.groupby("Sucursal",as_index=False)["Importe_CC"].sum().rename(columns={"Importe_CC":"Costo total"}).sort_values("Costo total",ascending=False); total_suc["Etiqueta"]=total_suc["Costo total"].apply(fmt_money_short); total_suc["Costo total fmt"]=total_suc["Costo total"].apply(fmt_money)
-        fig=px.bar(total_suc,x="Sucursal",y="Costo total",text="Etiqueta",title=f"Costo total por sucursal - {label_centros(centros_b)}"); preparar_para_labels(fig); st.plotly_chart(fig,use_container_width=True)
-        st.dataframe(total_suc[["Sucursal","Costo total fmt"]].rename(columns={"Costo total fmt":"Costo total"}), use_container_width=True)
-        st.markdown("### Heatmap por concepto y sucursal"); heat=bench.pivot_table(index="Concepto_PNL", columns="Sucursal", values="Importe_CC", aggfunc="sum", fill_value=0); st.dataframe(styled_heatmap_percent(heat), use_container_width=True, height=520)
-        st.markdown("### Insight benchmark")
-        mayor=total_suc.iloc[0]; menor=total_suc.iloc[-1]; total_general=total_suc["Costo total"].sum(); part=mayor["Costo total"]/total_general if total_general else 0
-        topc=base_b[base_b["Sucursal"]==mayor["Sucursal"]].groupby("Concepto_PNL",as_index=False)["Importe_CC"].sum().sort_values("Importe_CC",ascending=False).head(3); ctxt=", ".join([f"{r['Concepto_PNL']} ({fmt_money(r['Importe_CC'])})" for _,r in topc.iterrows()])
-        st.info(f"🧠 **{mayor['Sucursal']}** concentra **{fmt_pct(part)}** del costo total en **{label_centros(centros_b)}**, con **{fmt_money(mayor['Costo total'])}**. La menor es **{menor['Sucursal']}** con **{fmt_money(menor['Costo total'])}**. Principales conceptos: **{ctxt}**. ✅ Revisar escala operativa, contratos, consumos o imputaciones.")
-
-with tab7:
-    st.subheader("📑 P&L mensual interactivo — modelo validado")
-    st.caption(
-        "Estructura replicada contra la cuenta de resultados de referencia: "
-        "Utilidad Bruta → Transferencia interna → Costos Controlables / No Controlables "
-        "→ Utilidad Operativa Sucursal → Estructura → Utilidad Operativa → Resultado Financiero → Resultado final."
-    )
-
-    p1, p2 = st.columns(2)
-    with p1:
-        centros_pnl = st.multiselect(
-            "Centro(s) de costo",
-            centros_base,
-            default=[c for c in ["Repuestos", "Tl. Mec."] if c in centros_base] or default_centros(centros_base, "repuestos"),
-            key="centros_pnl_validado"
-        )
-    with p2:
-        meses_pnl = st.multiselect(
-            "Meses a mostrar",
-            meses_all,
-            default=meses_all[-4:],
-            key="meses_pnl_validado"
-        )
-
-    if not centros_pnl:
-        st.warning("Seleccioná al menos un centro de costo.")
-    elif not meses_pnl:
-        st.warning("Seleccioná al menos un mes.")
-    else:
-        meses_pnl = sorted(meses_pnl)
-        pnl = construir_pnl_mensual_validado(df_filtrado, meses_pnl, centros_pnl)
-
-        # KPIs del último mes seleccionado
-        ultimo_mes = meses_pnl[-1]
-
-        def _valor_pnl(concepto):
-            x = pnl.loc[pnl["Concepto"] == concepto, ultimo_mes]
+        pnl_nuevo = construir_pnl_mensual_validado(df_global, sorted(meses_global), centros_global)
+        ultimo = sorted(meses_global)[-1]
+        subtotales = pnl_nuevo[pnl_nuevo["Tipo"] == "subtotal"].copy()
+        r1, r2, r3, r4 = st.columns(4)
+        def valor_resultado(nombre):
+            x = pnl_nuevo.loc[pnl_nuevo["Concepto"] == nombre, ultimo]
             return float(x.iloc[0]) if not x.empty else 0.0
-
-        ventas_pnl = _valor_pnl("Ventas")
-        ub_pnl = _valor_pnl("Utilidad Bruta")
-        uos_pnl = _valor_pnl("Utilidad Operativa Sucursal")
-        uo_pnl = _valor_pnl("Utilidad Operativa")
-        rai_pnl = _valor_pnl("Resultado antes de Impuestos")
-        rdi_pnl = _valor_pnl("Resultado después de Impuestos")
-
-        k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Centro(s)", label_centros(centros_pnl))
-        k2.metric("Ventas", fmt_money(ventas_pnl))
-        k3.metric("Utilidad Bruta", fmt_money(ub_pnl), fmt_pct(ub_pnl / ventas_pnl if ventas_pnl else np.nan))
-        k4.metric("Utilidad Operativa", fmt_money(uo_pnl), fmt_pct(uo_pnl / ventas_pnl if ventas_pnl else np.nan))
-        k5.metric("Resultado antes Imp.", fmt_money(rai_pnl), fmt_pct(rai_pnl / ventas_pnl if ventas_pnl else np.nan))
-
-        st.markdown("### Estado de resultados — importes")
-
-        pnl_mostrar = pnl[["Grupo", "Concepto visible", "Lógica", "Tipo"] + meses_pnl + ["Acumulado"]].copy()
-        pnl_mostrar = pnl_mostrar.rename(columns={"Concepto visible": "Concepto"})
-        for col in meses_pnl + ["Acumulado"]:
-            pnl_mostrar[col] = pnl_mostrar[col].apply(fmt_money)
-
+        ventas_r = valor_resultado("Ventas")
+        ub_r = valor_resultado("Utilidad Bruta")
+        uo_r = valor_resultado("Utilidad Operativa")
+        rai_r = valor_resultado("Resultado antes de Impuestos")
+        r1.metric("Ventas", fmt_money(ventas_r))
+        r2.metric("Utilidad Bruta", fmt_money(ub_r), fmt_pct(ub_r / ventas_r if ventas_r else np.nan))
+        r3.metric("Utilidad Operativa", fmt_money(uo_r), fmt_pct(uo_r / ventas_r if ventas_r else np.nan))
+        r4.metric("Resultado antes de impuestos", fmt_money(rai_r), fmt_pct(rai_r / ventas_r if ventas_r else np.nan))
+        pnl_mostrar = pnl_nuevo[["Grupo", "Concepto visible", "Lógica", "Tipo"] + sorted(meses_global) + ["Acumulado"]].rename(columns={"Concepto visible": "Concepto"}).copy()
         st.dataframe(
-            pnl_mostrar,
-            use_container_width=True,
-            height=820,
-            hide_index=True
+            pnl_mostrar, use_container_width=True, hide_index=True, height=760,
+            column_config={m: st.column_config.NumberColumn(format="$ %.0f") for m in sorted(meses_global) + ["Acumulado"]}
         )
+        if not subtotales.empty:
+            evo_resultados = subtotales.melt(id_vars=["Concepto"], value_vars=sorted(meses_global), var_name="Mes", value_name="Importe")
+            fig_res = px.line(evo_resultados, x="Mes", y="Importe", color="Concepto", markers=True, title="Evolución de resultados y subtotales")
+            aplicar_estilo_figura(fig_res, 420)
+            st.plotly_chart(fig_res, use_container_width=True)
 
-        st.markdown("### Estado de resultados — % sobre ventas")
-        pnl_pct = construir_pnl_porcentajes(pnl, meses_pnl)
-        pnl_pct_mostrar = pnl_pct.drop(columns=["Concepto", "Rubros"]).rename(columns={"Concepto visible": "Concepto"}).copy()
-        for col in meses_pnl:
-            pnl_pct_mostrar[col] = pnl_pct_mostrar[col].apply(fmt_pct)
-
+# ---------- Auditoría y movimientos ----------
+with tab_auditoria:
+    st.subheader("🛡️ Auditoría contable y trazabilidad")
+    aud_signos, aud_mov, aud_pct, aud_modelo = st.tabs(["Signos", "Movimientos", "Imputaciones >100%", "Modelo"])
+    with aud_signos:
+        signos = df_global.groupby(["Rubro_etiqueta", "Signo_rubro"], as_index=False).agg(
+            Parcial_original=("Parcial", "sum"), Parcial_gestion=("Parcial_Gestion", "sum"), Movimientos=("Parcial", "size")
+        )
         st.dataframe(
-            pnl_pct_mostrar,
-            use_container_width=True,
-            height=620,
-            hide_index=True
+            signos, use_container_width=True, hide_index=True, height=600,
+            column_config={"Parcial_original": st.column_config.NumberColumn(format="$ %.0f"), "Parcial_gestion": st.column_config.NumberColumn(format="$ %.0f")}
         )
-
-        st.markdown("### Validaciones automáticas del modelo")
-        v1, v2, v3, v4 = st.columns(4)
-        v1.metric("Utilidad Bruta", fmt_money(ub_pnl))
-        v2.metric("Utilidad Oper. Sucursal", fmt_money(uos_pnl))
-        v3.metric("Utilidad Operativa", fmt_money(uo_pnl))
-        v4.metric("Resultado después Imp.", fmt_money(rdi_pnl))
-
-        # Transferencia interna: explica si netea o no
-        transf = _valor_pnl("Transferencia repuestos a taller")
-        if "Repuestos" in centros_pnl and "Tl. Mec." in centros_pnl:
-            if abs(transf) < 1:
-                st.success(
-                    "✅ La transferencia Repuestos → Taller se neutraliza en el consolidado seleccionado, "
-                    "como corresponde a una transferencia interna."
-                )
-            else:
-                st.warning(
-                    f"⚠️ Se detectó una transferencia neta de {fmt_money(transf)} aun consolidando Repuestos + Taller. "
-                    "Conviene revisar la imputación del movimiento en el mayor."
-                )
-        elif abs(transf) > 0:
-            st.info(
-                f"ℹ️ Transferencia interna detectada para la selección: **{fmt_money(transf)}**. "
-                "La línea conserva su signo porque se está visualizando un centro individual o un subconjunto."
-            )
+    with aud_mov:
+        buscar_nuevo = st.text_input("Buscar cuenta, proveedor, factura, detalle o rubro", key="buscar_movimientos_nuevo")
+        if not buscar_nuevo:
+            st.info("Ingresá un texto para consultar movimientos. La búsqueda se ejecuta bajo demanda.")
         else:
-            st.caption(
-                "Transferencia Repuestos → Taller: no se detectó un movimiento explícito por texto en la base para este período. "
-                "El modelo no inventa el importe; queda en $0 si el mayor no lo identifica."
-            )
-
-        st.markdown("### Resultado financiero")
-        rfo = _valor_pnl("Resultado Financiero Operativo")
-        st.info(
-            f"Para **{ultimo_mes}**, la Utilidad Operativa es **{fmt_money(uo_pnl)}** y el "
-            f"Resultado Financiero Operativo es **{fmt_money(rfo)}**, llegando a un "
-            f"Resultado antes de Impuestos de **{fmt_money(rai_pnl)}**."
-        )
-
-        st.caption(
-            "Nota: Egresos Dirección (9-10), Ingresos Extraordinarios (12-1) y Egresos Extraordinarios (12-2) "
-            "se muestran como líneas informativas y quedan fuera del resultado validado, tal como en el modelo de referencia."
-        )
-
-with tab8:
-    st.subheader("📒 Evolución por cuenta contable")
-    col1,col2,col3=st.columns(3)
-    with col1: centros_cta=st.multiselect("Centro de costo", centros_base, default=default_centros(centros_base,"repuestos"), key="centros_cuentas")
-    with col2: grupos_cta=st.multiselect("Categoría", ["Costos Controlables","Costos No Controlables"], default=["Costos Controlables","Costos No Controlables"], key="grupo_cuentas")
-    with col3: meses_cta=st.multiselect("Meses", meses_all, default=meses_all[-4:], key="meses_cuentas")
-    base_cta=df_filtrado[(df_filtrado["Grupo_PNL"].isin(grupos_cta))&(df_filtrado["Mes"].isin(meses_cta))].copy(); base_cta["Importe_CC"]=campo_centros_gestion(base_cta, centros_cta); base_cta=base_cta[base_cta["Importe_CC"]!=0].copy()
-    if base_cta.empty: st.info("No hay datos para los filtros seleccionados.")
-    else:
-        meses_ord=sorted(base_cta["Mes"].dropna().unique())
-        tabla=base_cta.pivot_table(index=["Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL"], columns="Mes", values="Importe_CC", aggfunc="sum", fill_value=0).reset_index()
-        if len(meses_ord)>=2:
-            ant,act=meses_ord[-2],meses_ord[-1]; tabla["Mes anterior"]=tabla[ant]; tabla["Mes actual"]=tabla[act]; tabla["Evolución $"]=tabla["Mes actual"]-tabla["Mes anterior"]; tabla["Evolución %"]=np.where(tabla["Mes anterior"].abs()>0,tabla["Evolución $"]/tabla["Mes anterior"].abs(),np.nan)
-        else:
-            tabla["Mes anterior"]=np.nan; tabla["Mes actual"]=tabla[meses_ord[-1]]; tabla["Evolución $"]=np.nan; tabla["Evolución %"]=np.nan
-        tabla["Impacto_abs"]=tabla["Evolución $"].abs(); tabla["Semáforo"]=tabla["Evolución $"].apply(semaforo_variacion); sev=tabla.apply(severidad_y_motivo, axis=1); tabla["Severidad"]=[x[0] for x in sev]; tabla["Motivo severidad"]=[x[1] for x in sev]; tabla["Tipo evento"]=tabla.apply(tipo_evento, axis=1); tabla=tabla.sort_values("Impacto_abs",ascending=False)
-        total_act=tabla["Mes actual"].sum(); total_ant=tabla["Mes anterior"].sum(); ev=total_act-total_ant; evp=ev/abs(total_ant) if total_ant!=0 else np.nan
-        k1,k2,k3,k4=st.columns(4); k1.metric("Centro de costo", label_centros(centros_cta)); k2.metric("Costo mes actual", fmt_money(total_act)); k3.metric("Evolución total", fmt_money(ev), fmt_pct(evp)); k4.metric("Cuentas analizadas", len(tabla))
-        st.markdown("### Top cuentas con mayor evolución vs mes anterior")
-        top=tabla.dropna(subset=["Evolución $"]).head(15).copy(); top["Etiqueta"]=top["Evolución $"].apply(fmt_money_short)
-        if not top.empty:
-            fig=px.bar(top,x="Evolución $",y="Nombre cuenta",color="Semáforo",text="Etiqueta",orientation="h",title="Cuentas con mayor variación absoluta vs mes anterior"); preparar_para_labels(fig); st.plotly_chart(fig,use_container_width=True)
-        st.markdown("### Evolución mensual por cuenta contable")
-        mt=tabla.copy()
-        for m in meses_ord: mt[m]=mt[m].apply(fmt_money)
-        for col in ["Mes anterior","Mes actual","Evolución $"]: mt[col]=mt[col].apply(fmt_money)
-        mt["Evolución %"]=mt["Evolución %"].apply(fmt_pct)
-        st.dataframe(mt[["Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL"]+meses_ord+["Evolución $","Evolución %","Semáforo","Severidad","Motivo severidad","Tipo evento"]], use_container_width=True, height=560)
-        st.markdown("### Movimientos de la cuenta seleccionada")
-        cuentas=(tabla["Cuenta:"].astype(str)+" - "+tabla["Nombre cuenta"].astype(str)).tolist(); cs=st.selectbox("Seleccioná una cuenta", cuentas, key="cuenta_movimientos"); cn=cs.split(" - ")[0]
-        mov=base_cta[base_cta["Cuenta:"].astype(str)==cn].copy(); mov["Importe"]=mov["Importe_CC"].apply(fmt_money); mov["Impacto_abs"]=mov["Importe_CC"].abs(); mov=mov.sort_values("Impacto_abs",ascending=False)
-        cols=["Mes","Fecha","Sucursal","Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL","Concepto_PNL","Proveedor_detectado","Factura_detectada","Detalle","des res","Detalle 2","Importe"]
-        st.dataframe(mov[[c for c in cols if c in mov.columns]].head(150), use_container_width=True, height=520)
-        st.download_button("⬇️ Descargar evolución por cuenta contable", data=tabla.to_csv(index=False).encode("utf-8-sig"), file_name=f"evolucion_cuentas_{label_centros(centros_cta)}.csv", mime="text/csv")
-
-with tab9:
-    st.subheader("🧾 Control de signos")
-    control=df_filtrado.groupby(["Rubro_etiqueta","Signo_rubro"],as_index=False).agg(Parcial_original=("Parcial","sum"),Parcial_gestion=("Parcial_Gestion","sum")); control["Parcial original"]=control["Parcial_original"].apply(fmt_money); control["Parcial gestión"]=control["Parcial_gestion"].apply(fmt_money)
-    st.dataframe(control[["Rubro_etiqueta","Signo_rubro","Parcial original","Parcial gestión"]], use_container_width=True, height=650)
-
-with tab10:
-    st.subheader("🔎 Drilldown contable")
-    buscar=st.text_input("Buscar por cuenta, proveedor, factura, detalle, descripción o rubro")
-    drill=df_filtrado.copy()
-    if buscar:
-        t=buscar.lower(); mask=pd.Series(False,index=drill.index)
-        for col in ["Nombre cuenta","Detalle","des res","Detalle 2","Rubro_etiqueta","Proveedor_detectado","Factura_detectada"]:
-            if col in drill.columns: mask=mask|drill[col].astype(str).str.lower().str.contains(t,na=False)
-        drill=drill[mask]
-    total=drill["Parcial_Gestion"].sum(); cant=len(drill)
-    rub="Sin datos"; prov="Sin datos"; suc="Sin datos"
-    if not drill.empty:
-        rub=drill.groupby("Rubro_etiqueta")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]; prov=drill.groupby("Proveedor_detectado")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]; suc=drill.groupby("Sucursal")["Parcial_Gestion"].sum().abs().sort_values(ascending=False).index[0]
-    k1,k2,k3,k4=st.columns(4); k1.metric("Total selección filtrada",fmt_money(total)); k2.metric("Cantidad movimientos",f"{cant}"); k3.metric("Proveedor principal",prov); k4.metric("Rubro principal",rub); st.caption(f"Sucursal con mayor impacto en la búsqueda: {suc}")
-    dm=drill.copy(); dm["Parcial"]=dm["Parcial"].apply(fmt_money); dm["Parcial gestión"]=dm["Parcial_Gestion"].apply(fmt_money)
-    cols=["Fecha","Mes","Sucursal","Cuenta:","Nombre cuenta","Rubro_etiqueta","Grupo_PNL","Concepto_PNL","Proveedor_detectado","Factura_detectada","Categoria_proveedor","Detalle","des res","Detalle 2","Parcial","Parcial gestión"]
-    st.dataframe(dm[[c for c in cols if c in dm.columns]], use_container_width=True, height=650)
-    st.download_button("⬇️ Descargar drilldown filtrado", data=drill.to_csv(index=False).encode("utf-8-sig"), file_name="drilldown_mayores_lux.csv", mime="text/csv")
-
-with tab11:
-    st.subheader("⚠️ Imputaciones horizontales superiores al 100%")
-    st.caption("Control por renglón sobre las columnas físicas Q:Z del mayor. Suma únicamente los porcentajes originales de imputación y muestra las filas que superan el 100%.")
-
-    meses_auditoria = sorted(df_filtrado["Mes"].dropna().unique(), reverse=True)
-    mes_auditoria = st.selectbox(
-        "Mes a revisar",
-        ["Todos los meses"] + meses_auditoria,
-        key="mes_auditoria_imputacion",
-    )
-    ejecutar_auditoria = st.button("Analizar imputaciones Q:Z", key="ejecutar_auditoria_qz")
-    if not ejecutar_auditoria:
-        st.info("Seleccioná el mes y presioná **Analizar imputaciones Q:Z**. El control se ejecuta bajo demanda para no sobrecargar el tablero completo.")
-    else:
-        base_auditoria = df_filtrado if mes_auditoria == "Todos los meses" else df_filtrado[df_filtrado["Mes"] == mes_auditoria]
-        sospechosos, centros_auditoria = auditar_imputacion_horizontal(base_auditoria)
-
-        a1, a2, a3 = st.columns(3)
-        a1.metric("Renglones revisados", f"{len(base_auditoria):,}".replace(",", "."))
-        a2.metric("Renglones superiores al 100%", f"{len(sospechosos):,}".replace(",", "."))
-        maximo_imputado = sospechosos["Suma imputación %"].max() if not sospechosos.empty else 0
-        a3.metric("Máxima imputación detectada", f"{maximo_imputado:.1f}%")
-
-        if sospechosos.empty:
-            st.success("No se encontraron renglones cuya sumatoria horizontal de imputación supere el 100% para el período seleccionado.")
-        else:
-            st.warning(f"Se detectaron {len(sospechosos)} renglones para revisar. El control no agrupa movimientos: evalúa cada fila de manera independiente.")
-
-            if mes_auditoria == "Todos los meses":
-                resumen_mes = sospechosos.groupby("Mes", as_index=False).agg(
-                    Renglones=("Suma imputación %", "size"),
-                    Máximo=("Suma imputación %", "max"),
-                ).sort_values("Mes")
-                fig_auditoria = px.bar(
-                    resumen_mes, x="Mes", y="Renglones", text="Renglones",
-                    title="Renglones con imputación superior al 100% por mes",
-                    color_discrete_sequence=["#C62828"],
-                )
-                fig_auditoria.update_traces(textposition="outside")
-                aplicar_estilo_figura(fig_auditoria, 330)
-                st.plotly_chart(fig_auditoria, use_container_width=True)
-
-            columnas_identificacion = [
-                "Fecha", "Mes", "Sucursal", "Cuenta:", "Nombre cuenta", "Nro.",
-                "Detalle", "des res", "Detalle 2", "Dpto", "Rubro_etiqueta",
-            ]
-            columnas_control = centros_auditoria + ["Suma imputación %", "Exceso %"]
-            detalle_auditoria = sospechosos[[c for c in columnas_identificacion + columnas_control if c in sospechosos.columns]].copy()
-
-            config_auditoria = {
-                c: st.column_config.NumberColumn(c, format="%.1f%%") for c in centros_auditoria
-            }
-            config_auditoria.update({
-                "Suma imputación %": st.column_config.NumberColumn("Suma imputación", format="%.1f%%"),
-                "Exceso %": st.column_config.NumberColumn("Exceso sobre 100%", format="%.1f%%"),
-            })
+            texto = buscar_nuevo.lower()
+            mascara = pd.Series(False, index=df_global.index)
+            for col in ["Cuenta:", "Nombre cuenta", "Detalle", "des res", "Detalle 2", "Rubro_etiqueta", "Proveedor_detectado", "Factura_detectada"]:
+                if col in df_global.columns:
+                    mascara |= df_global[col].astype(str).str.lower().str.contains(texto, na=False, regex=False)
+            resultado_mov = df_global[mascara].copy()
+            st.metric("Movimientos encontrados", len(resultado_mov))
             st.dataframe(
-                detalle_auditoria,
-                use_container_width=True,
-                height=560,
-                hide_index=True,
-                column_config=config_auditoria,
+                resultado_mov[[c for c in ["Fecha", "Mes", "Sucursal", "Dpto", "Cuenta:", "Nombre cuenta", "Rubro_etiqueta", "Proveedor_detectado", "Factura_detectada", "Detalle", "des res", "Detalle 2", "Parcial_Gestion"] if c in resultado_mov.columns]].head(500),
+                use_container_width=True, hide_index=True, height=620,
+                column_config={"Parcial_Gestion": st.column_config.NumberColumn("Importe gestión", format="$ %.0f")}
             )
-            st.download_button(
-                "⬇️ Descargar renglones superiores al 100%",
-                data=detalle_auditoria.to_csv(index=False).encode("utf-8-sig"),
-                file_name=f"imputaciones_superiores_100_{mes_auditoria}.csv".replace(" ", "_"),
-                mime="text/csv",
-            )
+            st.download_button("Descargar búsqueda", resultado_mov.to_csv(index=False).encode("utf-8-sig"), "movimientos_filtrados.csv", "text/csv")
+    with aud_pct:
+        mes_aud = st.selectbox("Mes a revisar", ["Todos"] + sorted(df_global["Mes"].dropna().unique(), reverse=True), key="mes_aud_nuevo")
+        if st.button("Analizar columnas Q:Z", key="boton_aud_nuevo"):
+            base_aud = df_global if mes_aud == "Todos" else df_global[df_global["Mes"] == mes_aud]
+            sospechosos, pct_mostrar = auditar_imputacion_horizontal(base_aud)
+            a1, a2, a3 = st.columns(3)
+            a1.metric("Renglones revisados", len(base_aud))
+            a2.metric("Superiores al 100%", len(sospechosos))
+            a3.metric("Máxima imputación", f"{sospechosos['Suma imputación %'].max():.1f}%" if not sospechosos.empty else "0%")
+            if sospechosos.empty:
+                st.success("No se detectaron renglones cuya suma horizontal supere el 100%.")
+            else:
+                cols_aud = [c for c in ["Fecha", "Mes", "Sucursal", "Cuenta:", "Nombre cuenta", "Nro.", "Detalle", "Dpto", "Rubro_etiqueta"] + pct_mostrar + ["Suma imputación %", "Exceso %"] if c in sospechosos.columns]
+                st.dataframe(sospechosos[cols_aud], use_container_width=True, hide_index=True, height=600)
+                st.download_button("Descargar inconsistencias", sospechosos[cols_aud].to_csv(index=False).encode("utf-8-sig"), "imputaciones_superiores_100.csv", "text/csv")
+        else:
+            st.info("El control se ejecuta al presionar el botón para no sobrecargar el tablero.")
+    with aud_modelo:
+        st.markdown("""
+        **Reglas principales**
 
-with tab12:
-    st.subheader("⚙️ Diccionario y reglas del modelo")
-    st.markdown("""
-### P&L validado
-La pestaña **📑 P&L** sigue la secuencia validada contra la cuenta de resultados de referencia:
-
-1. Ventas - Descuentos - Costo de Ventas - Rdo. Neto Gestoría = **Margen Bruto Gestión Comercial**.
-2. Ajustes + reacondicionamiento + incentivos/comisiones = **Margen Bruto Secundario**.
-3. Otros ingresos/egresos = **Utilidad Bruta**.
-4. Se incorpora la **Transferencia Repuestos → Taller** con signo por centro; al consolidar ambos centros debe neutralizarse.
-5. Se restan **Costos Controlables + Costos No Controlables** = **Utilidad Operativa Sucursal**.
-6. Se restan **Costos de Estructura de Administración Central** = **Utilidad Operativa**.
-7. Ingresos financieros - egresos financieros = **Resultado Financiero Operativo**.
-8. Utilidad Operativa + Resultado Financiero = **Resultado antes de Impuestos**.
-9. Se descuenta **Impuesto a las Ganancias** cuando existe movimiento identificable = **Resultado después de Impuestos**.
-
-Las líneas 9-10, 12-1 y 12-2 se informan aparte y no se incorporan al resultado validado.
-""")
-
-    st.markdown("""
-### 1. Lógica principal
-- Cada fila del mayor es un movimiento contable individual.
-- `Parcial_Gestion` normaliza signos para lectura gerencial.
-- Para costos: variación positiva = aumentó el costo; variación negativa = bajó el costo.
-- Los tabs principales permiten seleccionar **más de un centro de costo**.
-
-### 2. Severidad
-Combina impacto absoluto, variación porcentual e importe actual.
-
-### 3. Proveedores
-El proveedor se detecta automáticamente desde `Detalle`, `des res` y `Detalle 2`.
-
-### 4. Heatmap sucursales
-Cada celda muestra `$ importe (% participación dentro del concepto)` con color por concentración.
-
-### 5. Oportunidades de Ahorro
-Este tab separa gastos de baja accionabilidad (alquileres, licencias Toyota, Oversoft, etc.) de gastos trabajables. Estima ahorro potencial conservador: 10% para alta accionabilidad y 5% para media.
-
-### 6. Cuentas contables
-Permite ver número de cuenta, nombre, rubro+subrubro, categoría, importe mensual, evolución, severidad y movimientos explicativos.
-""")
-
+        - Q:Z se interpretan exclusivamente como porcentajes originales de imputación.
+        - Las columnas monetarias posteriores se utilizan para calcular el impacto por centro de costo.
+        - Los rubros se muestran con código y descripción.
+        - Una cuenta puede ser prioritaria por desvío, magnitud, recurrencia, gasto nuevo o salto abrupto.
+        - La distribución se identifica por el campo Departamento y se abre hacia los centros receptores.
+        - Las auditorías pesadas se ejecutan bajo demanda.
+        """)
